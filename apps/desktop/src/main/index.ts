@@ -15,6 +15,7 @@ import { registerProviderHandlers } from "./handlers/providers";
 import { registerLocalAiHandlers } from "./handlers/localAi";
 import { registerPreviewHandlers } from "./handlers/preview";
 import { registerFrodgeHandlers } from "./handlers/frodge";
+import { registerRyzenHandlers } from "./handlers/ryzen";
 import { registerExtensionHandlers } from "./handlers/extensions";
 import { registerPluginHandlers } from "./handlers/plugins";
 import { registerTaskHandlers } from "./handlers/tasks";
@@ -29,6 +30,7 @@ import { schedulerService } from "./services/scheduler";
 import { authService } from "./services/auth";
 import { pluginService } from "./services/plugins";
 import { frodgeService } from "./services/frodge";
+import { ryzenService } from "./services/ryzen";
 
 const ICON_PATH = join(__dirname, "../../resources/icon.ico");
 
@@ -171,6 +173,7 @@ app.whenReady().then(async () => {
   registerProviderHandlers();
   registerLocalAiHandlers();
   registerFrodgeHandlers();
+  registerRyzenHandlers();
   registerExtensionHandlers();
   registerPluginHandlers();
   registerWorkspaceHandlers(workspaceManager);
@@ -193,6 +196,14 @@ app.whenReady().then(async () => {
     await frodgeService.start();
   } catch (error) {
     console.warn("[Main] FRODGE auto-start failed (will retry on first chat):", error);
+  }
+  
+  // Auto-start RYZEN server on app ready
+  try {
+    console.log("[Main] Starting RYZEN server...");
+    await ryzenService.start();
+  } catch (error) {
+    console.warn("[Main] RYZEN auto-start failed (will retry on first use):", error);
   }
 
   ipcMain.handle("dashboard:open", () => {

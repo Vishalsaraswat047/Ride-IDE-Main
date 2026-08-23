@@ -29,13 +29,16 @@ function prettyName(dir: string): string {
 export function libraryRoot(): string {
   const candidates = [
     process.env.RIDE_TEMPLATE_LIBRARY,
-    join(app.getAppPath(), "..", "..", "templates", "generated"),
+    // Packaged app: templates copied to resources
     join(process.resourcesPath, "templates", "generated"),
+    // Dev: templates in repo root
+    join(app.getAppPath(), "..", "..", "templates", "generated"),
   ];
   for (const c of candidates) {
     if (c && existsSync(c)) return c;
   }
-  return join(app.getAppPath(), "..", "..", "templates", "generated");
+  // Fallback
+  return join(process.resourcesPath, "templates", "generated");
 }
 
 export async function listLibraryTemplates(): Promise<RideTemplate[]> {

@@ -366,6 +366,21 @@ localAi: {
     onStatusChanged: (cb: (event: import("@ride/contracts").FrodgeServerStatus) => void) =>
       on(IpcChannel.frodge.statusChanged, cb),
   },
+  ryzen: {
+    getStatus: () => invoke<import("@ride/contracts").RyzenServerStatus>(IpcChannel.ryzen.getStatus),
+    start: () => invoke<import("@ride/contracts").RyzenServerStatus>(IpcChannel.ryzen.start),
+    stop: () => invoke<import("@ride/contracts").RyzenServerStatus>(IpcChannel.ryzen.stop),
+    restart: () => invoke<import("@ride/contracts").RyzenServerStatus>(IpcChannel.ryzen.restart),
+    ensureRunning: () => invoke<import("@ride/contracts").RyzenServerStatus>(IpcChannel.ryzen.ensureRunning),
+    getModelPath: () => invoke<string>(IpcChannel.ryzen.getModelPath),
+    downloadModel: () => invoke<{ ok: boolean; path?: string; error?: string }>(IpcChannel.ryzen.downloadModel),
+    isModelInstalled: () => invoke<boolean>(IpcChannel.ryzen.isModelInstalled),
+    deleteModel: () => invoke<{ ok: boolean; error?: string }>(IpcChannel.ryzen.deleteModel),
+    onDownloadProgress: (cb: (event: { progress: number; total: number }) => void) =>
+      on(IpcChannel.ryzen.downloadProgress, cb),
+    onStatusChanged: (cb: (event: import("@ride/contracts").RyzenServerStatus) => void) =>
+      on(IpcChannel.ryzen.statusChanged, cb),
+  },
   galaxy: {
     list: () =>
       invoke<{ components: import("@ride/contracts").GalaxyComponent[]; categories: import("@ride/contracts").GalaxyCategory[] }>(

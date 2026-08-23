@@ -1,7 +1,7 @@
 import { app } from "electron";
 import { spawn, ChildProcess } from "node:child_process";
-import { join } from "node:path";
-import { existsSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { existsSync, mkdirSync, createWriteStream, statSync, unlinkSync, rmdirSync, readdirSync } from "node:fs";
 import { EventEmitter } from "node:events";
 import { settingsManager } from "./settings";
 
@@ -35,6 +35,9 @@ export class FrodgeService extends EventEmitter {
     if (this.started && this.serverProcess) {
       return this.getStatus();
     }
+
+    // Auto-download model if not present (first launch)
+    await this.ensureModelDownloaded();
 
     // Determine model path
     const modelPath = this.resolveModelPath();
@@ -338,17 +341,46 @@ export class FrodgeService extends EventEmitter {
   async deleteModel(): Promise<{ ok: boolean; error?: string }> {
     if (!this.modelPath) return { ok: false, error: "Model not found" };
     try {
-      await unlink(this.modelPath);
+      unlinkSync(this.modelPath);
       const modelDir = dirname(this.modelPath);
-      const { readdirSync } = require("node:fs");
       if (readdirSync(modelDir).length === 0) {
-        const { rmdirSync } = require("node:fs");
         rmdirSync(modelDir);
       }
       this.modelPath = "";
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /** Ensure model is downloaded (auto-download on first launch). */
+  private async ensureModelDownloaded(): Promise<void> {
+    const modelPath = this.resolveModelPath();
+    if (modelPath && existsSync(modelPath)) {
+      return; // Already exists
+    }
+
+    console.log("[FRODGE] Model not found, auto-downloading...");
+    const result = await this.downloadModel((downloaded, total) => {
+      if (total > 0) {
+        const pct = Math.round((downloaded / total) * 100);
+        this.emit("downloadProgress", { progress: downloaded, total, percent: pct });
+      }
+    });
+
+    if (result.ok) {
+      console.log("[FRODGE] Model downloaded successfully");
+      // Update settings with the new model path
+      const settings = settingsManager.get();
+      await settingsManager.set({
+        ...settings,
+        localAi: {
+          ...settings.localAi,
+          frodgeModelPath: result.path ?? ""
+        }
+      });
+    } else {
+      console.error("[FRODGE] Auto-download failed:", result.error);
     }
   }
 }

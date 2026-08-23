@@ -58,20 +58,27 @@ Section
   CreateDirectory "$INSTDIR\data\cache\ryzen"
   CreateDirectory "$INSTDIR\data\logs"
   CreateDirectory "$INSTDIR\data\projects"
+  CreateDirectory "$INSTDIR\templates\generated\websites"
+  CreateDirectory "$INSTDIR\templates\generated\landing"
+  CreateDirectory "$INSTDIR\templates\generated\mobile"
+  CreateDirectory "$INSTDIR\templates\generated\desktop"
+  CreateDirectory "$INSTDIR\templates\generated\starter"
   
   ; Copy all files from the application directory
   File /r "*.*" "$INSTDIR"
+  ; Copy templates
+  File /r "templates\*" "$INSTDIR"
   
   ; Create config.yaml
   StrCpy $R0 "$INSTDIR\config.yaml"
   FileOpen $R1 $R0 w
-  FileWrite $R1 "# RIDE Configuration with Pre-installed Models" + "$" + "$" + "FRODGE_ENABLED=true" + "$" + "$" + "FRODGE_MODEL_PATH=$INSTDIR\data\models\frodge\model.bin" + "$" + "$" + "FRODGE_ENDPOINT=http://localhost:11435" + "$" + "$" + "FRODGE_VERSION=0.9.2" + "$" + "$" + "FRODGE_MAX_CONTEXT=128000" + "$" + "$" + "RYZEN_ENABLED=true" + "$" + "$" + "RYZEN_MODEL_PATH=$INSTDIR\data\models\ryzen\model.bin" + "$" + "$" + "RYZEN_ENDPOINT=http://localhost:11436" + "$" + "$" + "RYZEN_VERSION=0.8.1" + "$" + "$" + "RYZEN_MAX_CONTEXT=32000" + "$" + "$" + "RIDE_VERSION=0.4.1" + "$" + "$" + "RIDE_DATA_DIR=$INSTDIR\data" + "$" + "$" + "LOG_LEVEL=info" + "$" + "$" + "RYZEN_REQUIRED_TIER=developer" + "$" + "$" + "FRODGE_LOCAL_ENDPOINT=http://localhost:11435" + "$" + "$" + "RYZEN_LOCAL_ENDPOINT=http://localhost:11436" + "$" + "$" + "MODEL_LOAD_TIMEOUT=30000" + "$" + "$" + "FRODGE_LOCAL_START=true" + "$" + "$" + "RYZEN_LOCAL_START=true" + "$" + "$" + "SKIP_ONBOARDING=true" + "$" + "$" + "DIRECT_IDE=true" + "$" + "$" + "SKIP_WELCOME_SCREEN=true" + "$" + "$"
+  FileWrite $R1 "# RIDE Configuration with Pre-installed Models" + "$" + "$" + "FRODGE_ENABLED=true" + "$" + "$" + "FRODGE_MODEL_PATH=$INSTDIR\data\models\frodge\model.bin" + "$" + "$" + "FRODGE_ENDPOINT=http://localhost:11435" + "$" + "$" + "FRODGE_VERSION=0.9.2" + "$" + "$" + "FRODGE_MAX_CONTEXT=128000" + "$" + "$" + "RYZEN_ENABLED=true" + "$" + "$" + "RYZEN_MODEL_PATH=$INSTDIR\data\models\ryzen\model.bin" + "$" + "$" + "RYZEN_ENDPOINT=http://localhost:11436" + "$" + "$" + "RYZEN_VERSION=0.8.1" + "$" + "$" + "RYZEN_MAX_CONTEXT=32000" + "$" + "$" + "RIDE_VERSION=0.4.3" + "$" + "$" + "RIDE_DATA_DIR=$INSTDIR\data" + "$" + "$" + "LOG_LEVEL=info" + "$" + "$" + "RYZEN_REQUIRED_TIER=developer" + "$" + "$" + "FRODGE_LOCAL_ENDPOINT=http://localhost:11435" + "$" + "$" + "RYZEN_LOCAL_ENDPOINT=http://localhost:11436" + "$" + "$" + "MODEL_LOAD_TIMEOUT=30000" + "$" + "$" + "FRODGE_LOCAL_START=true" + "$" + "$" + "RYZEN_LOCAL_START=true" + "$" + "$" + "SKIP_ONBOARDING=true" + "$" + "$" + "DIRECT_IDE=true" + "$" + "$" + "SKIP_WELCOME_SCREEN=true" + "$" + "$"
   FileClose $R1
   
   ; Create .env file
   StrCpy $R0 "$INSTDIR\.env"
   FileOpen $R1 $R0 w
-  FileWrite $R1 "# RIDE Environment Variables" + "$" + "RIDE_VERSION=0.4.1" + "$" + "RIDE_DATA_DIR=$INSTDIR\data" + "$" + "FRODGE_MODEL_PATH=$INSTDIR\data\models\frodge\model.bin" + "$" + "FRODGE_VERSION=0.9.2" + "$" + "RYZEN_MODEL_PATH=$INSTDIR\data\models\ryzen\model.bin" + "$" + "RYZEN_VERSION=0.8.1" + "$" + "FRODGE_ENDPOINT=http://localhost:11435" + "$" + "RYZEN_ENDPOINT=http://localhost:11436" + "$" + "$"
+  FileWrite $R1 "# RIDE Environment Variables" + "$" + "RIDE_VERSION=0.4.3" + "$" + "RIDE_DATA_DIR=$INSTDIR\data" + "$" + "FRODGE_MODEL_PATH=$INSTDIR\data\models\frodge\model.bin" + "$" + "FRODGE_VERSION=0.9.2" + "$" + "RYZEN_MODEL_PATH=$INSTDIR\data\models\ryzen\model.bin" + "$" + "RYZEN_VERSION=0.8.1" + "$" + "FRODGE_ENDPOINT=http://localhost:11435" + "$" + "RYZEN_ENDPOINT=http://localhost:11436" + "$" + "$"
   FileClose $R1
   
   ; Create model download marker (app checks this on first run)

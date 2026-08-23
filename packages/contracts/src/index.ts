@@ -2083,6 +2083,21 @@ export const IpcChannel = {
     deleteModel: "frodge:delete-model",
     statusChanged: "frodge:status-changed",
   },
+  // RYZEN (Autonomous agent model server)
+  ryzen: {
+    getStatus: "ryzen:get-status",
+    start: "ryzen:start",
+    stop: "ryzen:stop",
+    restart: "ryzen:restart",
+    ensureRunning: "ryzen:ensure-running",
+    getModelPath: "ryzen:get-model-path",
+    setModelPath: "ryzen:set-model-path",
+    downloadModel: "ryzen:download-model",
+    downloadProgress: "ryzen:download-progress",
+    isModelInstalled: "ryzen:is-model-installed",
+    deleteModel: "ryzen:delete-model",
+    statusChanged: "ryzen:status-changed",
+  },
   // galaxy (vendored uiverse.io UI library browser)
   galaxy: {
     list: "galaxy:list",
@@ -2358,6 +2373,14 @@ export function getCapabilitiesForTier(tier: PlanTier): CapabilitySet {
 export type IpcChannel = (typeof IpcChannel)[keyof typeof IpcChannel];
 
 export interface FrodgeServerStatus {
+  running: boolean;
+  port: number;
+  pid?: number;
+  modelLoaded?: boolean;
+  error?: string;
+}
+
+export interface RyzenServerStatus {
   running: boolean;
   port: number;
   pid?: number;

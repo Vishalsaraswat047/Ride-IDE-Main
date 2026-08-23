@@ -9,6 +9,7 @@ files:
   - resources/**/*
   - package.json
   - node_modules/node-pty/**/*
+  - templates/**/*
 extraResources:
   - from: resources
     to: resources
@@ -17,6 +18,12 @@ extraResources:
       - "!**/*.nsi"
       - "!**/*.bmp"
       - "!**/license.txt"
+  - from: templates
+    to: templates
+    filter:
+      - "**/*"
+      - "!**/node_modules/**"
+      - "!**/.git/**"
 npmRebuild: false
 win:
   target: nsis
