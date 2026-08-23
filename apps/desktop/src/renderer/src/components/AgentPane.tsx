@@ -226,7 +226,7 @@ export function AgentPane() {
         case "plan": {
           if (ev.plan?.goal) {
             const skillNote = ev.plan.skills?.length ? ` · skills: ${ev.plan.skills.slice(0, 4).join(", ")}` : "";
-            setMessages((m) => [...m, { id: `sys-${Date.now()}`, role: "system", content: `🧠 Frode plan: ${ev.plan!.goal!.slice(0, 160)}${skillNote}` }]);
+            setMessages((m) => [...m, { id: `sys-${Date.now()}`, role: "system", content: `🧠 FRODGE plan: ${ev.plan!.goal!.slice(0, 160)}${skillNote}` }]);
             setSteps((s) => [
               ...s,
               {

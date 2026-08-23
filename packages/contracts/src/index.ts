@@ -386,6 +386,10 @@ export const LocalAiSettingsSchema = z.object({
   focusMode: z.boolean().default(true),
   /** Unload the model from RAM after this many idle seconds. */
   idleUnloadSec: z.number().default(120),
+  /** Path to the local Frodge model file. */
+  frodgeModelPath: z.string().default(""),
+  /** Port for the Frodge inference server. */
+  frodgePort: z.number().default(11435),
 });
 export type LocalAiSettings = z.infer<typeof LocalAiSettingsSchema>;
 
@@ -1152,14 +1156,42 @@ export const UserAccountSchema = z.object({
   username: z.string().optional(),
   avatarUrl: z.string().optional(),
   provider: z.string(),
+  providerId: z.string(),
   emailVerified: z.boolean().default(false),
   createdAt: z.number(),
   updatedAt: z.number(),
   twoFactorEnabled: z.boolean().default(false),
   passkeysEnabled: z.boolean().default(false),
   metadata: z.record(z.unknown()).default({}),
+  /** Self-asserted account type: "student" | "developer" | "team" | "enterprise" */
+  accountType: z.string().optional(),
+  /** Verified-student entitlement (separate backend state from accountType) */
+  studentVerified: z.boolean().optional(),
+  studentVerificationExpiry: z.number().optional(),
+  /** User's country (ISO 3166-1 alpha-2) — used for pricing */
+  country: z.string().optional(),
 });
-export type UserAccount = z.infer<typeof UserAccountSchema>;
+
+/** Explicit UserAccount interface for TypeScript declaration emit */
+export interface UserAccount {
+  id: string;
+  email: string;
+  displayName: string;
+  username?: string;
+  avatarUrl?: string;
+  provider: string;
+  providerId: string;
+  emailVerified: boolean;
+  createdAt: number;
+  updatedAt: number;
+  twoFactorEnabled: boolean;
+  passkeysEnabled: boolean;
+  metadata: Record<string, unknown>;
+  accountType?: string;
+  studentVerified?: boolean;
+  studentVerificationExpiry?: number;
+  country?: string;
+}
 
 export const AuthSessionSchema = z.object({
   id: z.string(),
@@ -1209,6 +1241,44 @@ export const OAuthPollResultSchema = z.object({
   error: z.string().optional(),
 });
 export type OAuthPollResult = z.infer<typeof OAuthPollResultSchema>;
+
+// Student verification
+export const InstitutionSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  country: z.string(),
+});
+export type Institution = z.infer<typeof InstitutionSchema>;
+
+export const StudentLookupResultSchema = z.object({
+  institution: InstitutionSchema.nullable(),
+});
+export type StudentLookupResult = z.infer<typeof StudentLookupResultSchema>;
+
+export const StudentSendCodeResultSchema = z.object({
+  ok: z.boolean(),
+  institution: InstitutionSchema.nullable().optional(),
+  devCode: z.string().optional(),
+  error: z.string().optional(),
+});
+export type StudentSendCodeResult = z.infer<typeof StudentSendCodeResultSchema>;
+
+export const StudentVerifyCodeResultSchema = z.object({
+  ok: z.boolean(),
+  user: UserAccountSchema.optional(),
+  error: z.string().optional(),
+});
+export type StudentVerifyCodeResult = z.infer<typeof StudentVerifyCodeResultSchema>;
+
+export const StudentStatusResultSchema = z.object({
+  state: z.enum(["unverified", "verification_pending", "verified", "verification_failed"]),
+  institutionName: z.string().nullable().optional(),
+  institutionCountry: z.string().nullable().optional(),
+  verifiedAt: z.number().nullable().optional(),
+  expiresAt: z.number().nullable().optional(),
+  error: z.string().nullable().optional(),
+});
+export type StudentStatusResult = z.infer<typeof StudentStatusResultSchema>;
 
 export const ProfileDataSchema = z.object({
   displayName: z.string(),
@@ -1341,7 +1411,7 @@ export type UsageTotals = z.infer<typeof UsageTotalsSchema>;
 
 // ─── Local AI ──────────────────────────────────────────────────────────────
 
-export const LocalAiTierSchema = z.enum(["lite", "standard", "developer", "pro", "max"]);
+export const LocalAiTierSchema = z.enum(["frodge", "lite", "standard", "developer", "pro", "max"]);
 export type LocalAiTier = z.infer<typeof LocalAiTierSchema>;
 
 /**
@@ -1372,7 +1442,7 @@ export type TaskComplexity = z.infer<typeof TaskComplexitySchema>;
 export const ModelArchitectureSchema = z.enum(["dense", "moe"]);
 export type ModelArchitecture = z.infer<typeof ModelArchitectureSchema>;
 
-export const LocalAiFamilySchema = z.enum(["v1", "v2", "v3"]);
+export const LocalAiFamilySchema = z.enum(["v1", "v2", "v3", "frodge"]);
 export type LocalAiFamily = z.infer<typeof LocalAiFamilySchema>;
 
 /** A model RIDE offers for local inference, matched to hardware tiers. */
@@ -1403,6 +1473,7 @@ export type LocalModel = z.infer<typeof LocalModelSchema>;
 
 /** Offline catalog RIDE can download from the Ollama library. Never bundled with the installer. */
 export const LOCAL_MODEL_CATALOG: readonly LocalModel[] = [
+  { tier: "frodge", family: "frodge", name: "FRODGE (RIDE Native)", ollamaTag: "frodge-1.5b-q4", sizeGB: 1.1, description: "FRODGE — RIDE's native specialized coding model. Trained on RIDE trajectories with component/template knowledge. Runs offline via llama.cpp with SSD streaming.", paramsB: 1.5, architecture: "dense", quant: "Q4_K_M", ctxK: 32, ramNeedGB: 3, vramNeedGB: 0, coding: 0.8, reasoning: 0.6, toolUse: 0.9 },
   { tier: "lite", family: "v1", name: "RIDE V1", ollamaTag: "qwen2.5-coder:1.5b", sizeGB: 1.1, description: "Light — chat, quick fixes and edits. Runs on any machine.", paramsB: 1.5, architecture: "dense", quant: "Q4_K_M", ctxK: 32, ramNeedGB: 2.5, vramNeedGB: 1.5, coding: 0.35, reasoning: 0.25, toolUse: 0.15 },
   { tier: "standard", family: "v2", name: "RIDE V2", ollamaTag: "qwen2.5-coder:7b", sizeGB: 4.7, description: "Medium — everyday coding, debugging and small projects. The student default when RAM allows.", paramsB: 7.6, architecture: "dense", quant: "Q4_K_M", ctxK: 32, ramNeedGB: 7, vramNeedGB: 6, coding: 0.7, reasoning: 0.55, toolUse: 0.6 },
   { tier: "developer", family: "v3", name: "RIDE V3", ollamaTag: "qwen2.5-coder:14b", sizeGB: 9.0, description: "Heavy — repository analysis and agentic coding on 16GB+ RAM with a real GPU.", paramsB: 14.8, architecture: "dense", quant: "Q4_K_M", ctxK: 32, ramNeedGB: 12, vramNeedGB: 10, coding: 0.85, reasoning: 0.7, toolUse: 0.75 },
@@ -1573,6 +1644,8 @@ export interface BillingPlan {
   interval: "one-time" | "monthly" | "yearly";
   description: string;
   features: readonly string[];
+  per?: "project" | "seat" | "month";
+  contactSales?: boolean;
 }
 
 /** One-time project shipment record — payment unlocks shipping/deployment. */
@@ -1802,9 +1875,13 @@ export const IpcChannel = {
   app: {
     getInfo: "app:get-info",
     openExternal: "app:open-external",
+    openFileDialog: "app:open-file-dialog",
     showItemInFolder: "app:show-item-in-folder",
     pickFolder: "app:pick-folder",
     pickZip: "app:pick-zip",
+    quit: "app:quit",
+    toggleFullScreen: "app:toggle-full-screen",
+    toggleDevTools: "app:toggle-dev-tools",
     quitAndInstall: "app:quit-and-install",
     checkForUpdates: "app:check-for-updates",
     setReleaseChannel: "app:set-release-channel",
@@ -1838,6 +1915,14 @@ export const IpcChannel = {
     getCurrentBillingPlan: "auth:get-current-billing-plan",
     oauthBegin: "auth:oauth-begin",
     oauthPoll: "auth:oauth-poll",
+    // Student verification
+    listPlans: "auth:list-plans",
+    setAccountType: "auth:set-account-type",
+    studentLookup: "auth:student-lookup",
+    studentSendCode: "auth:student-send-code",
+    studentVerifyCode: "auth:student-verify-code",
+    studentGetStatus: "auth:student-get-status",
+    studentRevoke: "auth:student-revoke",
     authChanged: "auth:changed",
   },
   account: {
@@ -1983,6 +2068,21 @@ export const IpcChannel = {
     pullProgress: "local-ai:pull-progress",
     chatEvent: "local-ai:chat-event",
   },
+  // FRODGE (RIDE native model server)
+  frodge: {
+    getStatus: "frodge:get-status",
+    start: "frodge:start",
+    stop: "frodge:stop",
+    restart: "frodge:restart",
+    ensureRunning: "frodge:ensure-running",
+    getModelPath: "frodge:get-model-path",
+    setModelPath: "frodge:set-model-path",
+    downloadModel: "frodge:download-model",
+    downloadProgress: "frodge:download-progress",
+    isModelInstalled: "frodge:is-model-installed",
+    deleteModel: "frodge:delete-model",
+    statusChanged: "frodge:status-changed",
+  },
   // galaxy (vendored uiverse.io UI library browser)
   galaxy: {
     list: "galaxy:list",
@@ -1990,4 +2090,277 @@ export const IpcChannel = {
   },
 } as const;
 
+export type PlanTier = "student" | "developer" | "team" | "enterprise";
+
+export interface CapabilitySet {
+  coreIde: boolean;
+  fileExplorer: boolean;
+  terminal: boolean;
+  preview: boolean;
+  templates: boolean;
+  marketplace: boolean;
+  marketplaceSell: boolean;
+  marketplaceRevenueShare: number;
+  gitBasics: boolean;
+  databaseBasics: boolean;
+  authBasics: boolean;
+  deploymentWorkflow: boolean;
+  projectSharing: boolean;
+  community: boolean;
+  studentChallenges: boolean;
+  campus: boolean;
+
+  frogdeCoding: boolean;
+  frogdeDebugging: boolean;
+  frogdeRefactoring: boolean;
+  frogdeApiCreation: boolean;
+  frogdeDatabaseCreation: boolean;
+  frogdeUiGeneration: boolean;
+  frogdeTerminalCommands: boolean;
+  frogdeTesting: boolean;
+
+  frogdeAgenticMode: boolean;
+  frogdeBrowserAgent: boolean;
+  frogdeComputerAgent: boolean;
+  frogdeLongRunningTasks: boolean;
+  frogdeAutonomousWorkflows: boolean;
+  frogdeAdvancedDebugging: boolean;
+  frogdeAdvancedMemory: boolean;
+  frogdeSelfRepair: boolean;
+  frogdeMultiStepWorkflows: boolean;
+  frogdeBrowserResearch: boolean;
+
+  ryzenAgent: boolean;
+  browserAgent: boolean;
+  computerAgent: boolean;
+  autonomousDevelopment: boolean;
+  projectMemory: boolean;
+  projectWorldModel: boolean;
+  smartModelRouting: boolean;
+  localAiOptimization: boolean;
+  frogdeSkills: boolean;
+  autonomousTesting: boolean;
+  advancedGit: boolean;
+  deploymentAgent: boolean;
+  securityCenter: boolean;
+  agentPermissions: boolean;
+  developerDashboard: boolean;
+  goldenDeveloper: boolean;
+  betterMarketplace: boolean;
+  developerCommunity: boolean;
+  professionalWorkspace: boolean;
+  personalSkillLibrary: boolean;
+  neuralCache: boolean;
+  templateStudio: boolean;
+  advancedIntegrations: boolean;
+  doItForMeMode: boolean;
+  automations: boolean;
+  commercialUse: boolean;
+  creatorProfile: boolean;
+  creatorAnalytics: boolean;
+  creatorSalesDashboard: boolean;
+  creatorAudienceInsights: boolean;
+  creatorFeaturedEligibility: boolean;
+  creatorVerification: boolean;
+  creatorEnhancedDiscovery: boolean;
+
+  githubAdvanced: boolean;
+  githubImport: boolean;
+  githubBranch: boolean;
+  githubCommit: boolean;
+  githubPush: boolean;
+  githubPull: boolean;
+  githubPullRequests: boolean;
+  githubIssues: boolean;
+githubActions: boolean;
+  githubRepositoryAnalysis: boolean;
+  githubAutomatedBugFixing: boolean;
+  githubPrPreparation: boolean;
+
+  deploymentProfessional: boolean;
+}
+export function getCapabilitiesForTier(tier: PlanTier): CapabilitySet {
+  const base: any = {
+    coreIde: true,
+    fileExplorer: true,
+    terminal: true,
+    preview: true,
+    templates: true,
+    marketplace: true,
+    marketplaceSell: true,
+    marketplaceRevenueShare: 0.5,
+    gitBasics: true,
+    databaseBasics: true,
+    authBasics: true,
+    deploymentWorkflow: true,
+    projectSharing: true,
+    community: true,
+    studentChallenges: true,
+    campus: tier === "student",
+
+    frogdeCoding: true,
+    frogdeDebugging: true,
+    frogdeRefactoring: true,
+    frogdeApiCreation: true,
+    frogdeDatabaseCreation: true,
+    frogdeUiGeneration: true,
+    frogdeTerminalCommands: true,
+    frogdeTesting: true,
+
+    frogdeAgenticMode: false,
+    frogdeBrowserAgent: false,
+    frogdeComputerAgent: false,
+    frogdeLongRunningTasks: false,
+    frogdeAutonomousWorkflows: false,
+    frogdeAdvancedDebugging: false,
+    frogdeAdvancedMemory: false,
+    frogdeSelfRepair: false,
+    frogdeMultiStepWorkflows: false,
+    frogdeBrowserResearch: false,
+
+    githubAdvanced: false,
+    githubImport: false,
+    githubBranch: false,
+    githubCommit: false,
+    githubPush: false,
+    githubPull: false,
+    githubPullRequests: false,
+    githubIssues: false,
+    githubActions: false,
+    githubRepositoryAnalysis: false,
+    githubAutomatedBugFixing: false,
+    githubPrPreparation: false,
+
+    deploymentProfessional: false,
+    deploymentEnvironmentValidation: false,
+    deploymentHealthCheck: false,
+    deploymentHostinger: tier !== "developer", // Basic and Student can deploy to Hostinger
+    deploymentAnyProvider: tier === "developer", // Only Developer can deploy anywhere
+
+    taskEngine: false,
+    automations: false,
+    creatorProfile: true,
+    creatorAnalytics: false,
+    creatorSalesDashboard: false,
+    creatorAudienceInsights: false,
+    creatorFeaturedEligibility: false,
+    creatorVerification: false,
+    creatorEnhancedDiscovery: false,
+
+    commercialUse: false,
+    priorityModelRouting: false,
+    advancedModelRouting: false,
+    higherConcurrency: false,
+    largerContext: false,
+    advancedAgentRuntime: false,
+
+    permissionCenter: false,
+  };
+
+  if (tier === "student") {
+    return {
+      ...base,
+      marketplaceRevenueShare: 0.5,
+    };
+  }
+
+  if (tier === "developer") {
+    return {
+      ...base,
+      marketplaceRevenueShare: 0.7,
+      ryzenAgent: true,
+      browserAgent: true,
+      computerAgent: true,
+      autonomousDevelopment: true,
+      projectMemory: true,
+      projectWorldModel: true,
+      smartModelRouting: true,
+      localAiOptimization: true,
+      frogdeSkills: true,
+      automations: true,
+      autonomousTesting: true,
+      advancedGit: true,
+      deploymentAgent: true,
+      deploymentHostinger: true,
+      securityCenter: true,
+      agentPermissions: true,
+      developerDashboard: true,
+      goldenDeveloper: true,
+      betterMarketplace: true,
+      developerCommunity: true,
+      commercialUse: true,
+      priorityModelRouting: true,
+      advancedModelRouting: true,
+      higherConcurrency: true,
+      largerContext: true,
+      advancedAgentRuntime: true,
+      permissionCenter: true,
+      professionalWorkspace: true,
+      personalSkillLibrary: true,
+      neuralCache: true,
+      templateStudio: true,
+      advancedIntegrations: true,
+      doItForMeMode: true,
+    };
+  }
+
+  if (tier === "team" || tier === "enterprise") {
+    return {
+      ...base,
+      marketplaceRevenueShare: 0.7,
+      frogdeAgenticMode: true,
+      frogdeBrowserAgent: true,
+      frogdeComputerAgent: true,
+      frogdeLongRunningTasks: true,
+      frogdeAutonomousWorkflows: true,
+      frogdeAdvancedDebugging: true,
+      frogdeAdvancedMemory: true,
+      frogdeSelfRepair: true,
+      frogdeMultiStepWorkflows: true,
+      frogdeBrowserResearch: true,
+      githubAdvanced: true,
+      githubImport: true,
+      githubBranch: true,
+      githubCommit: true,
+      githubPush: true,
+      githubPull: true,
+      githubPullRequests: true,
+      githubIssues: true,
+      githubActions: true,
+      githubRepositoryAnalysis: true,
+      githubAutomatedBugFixing: true,
+      githubPrPreparation: true,
+      deploymentProfessional: true,
+      deploymentEnvironmentValidation: true,
+      deploymentHealthCheck: true,
+      deploymentAnyProvider: true,
+      taskEngine: true,
+      automations: true,
+      creatorAnalytics: true,
+      creatorSalesDashboard: true,
+      creatorAudienceInsights: true,
+      creatorFeaturedEligibility: true,
+      creatorVerification: true,
+      creatorEnhancedDiscovery: true,
+      commercialUse: true,
+      priorityModelRouting: true,
+      advancedModelRouting: true,
+      higherConcurrency: true,
+      largerContext: true,
+      advancedAgentRuntime: true,
+      permissionCenter: true,
+    };
+  }
+
+  return base;
+}
+
 export type IpcChannel = (typeof IpcChannel)[keyof typeof IpcChannel];
+
+export interface FrodgeServerStatus {
+  running: boolean;
+  port: number;
+  pid?: number;
+  modelLoaded?: boolean;
+  error?: string;
+}

@@ -51,6 +51,7 @@ import {
   RotateCcw,
   Save,
   XCircle,
+  CreditCard,
 } from "lucide-react";
 import { useSettings, useWorkspace, useAuth } from "../lib/hooks";
 import { applyRideTheme } from "../lib/theme";
@@ -58,6 +59,7 @@ import rideLogo from "../assets/ride-logo.png";
 import { AccountPane } from "./AccountPane";
 import { ProvidersPane } from "./ProvidersPane";
 import { ExtensionsPane } from "./ExtensionsPane";
+import { PlansBillingPane } from "./PlansBillingPane";
 import { AuthView } from "./AuthView";
 
 type FieldDef =
@@ -76,7 +78,7 @@ interface SectionDef {
   blurb: string;
   keywords?: string;
   fields?: FieldDef[];
-  staticKind?: "keyboard" | "licenses" | "about" | "models" | "workspace" | "account" | "providers" | "extensions";
+  staticKind?: "keyboard" | "licenses" | "about" | "models" | "workspace" | "account" | "providers" | "extensions" | "plans";
 }
 
 const LEVELS: Record<string, "beginner" | "advanced" | "expert"> = {
@@ -127,6 +129,14 @@ const SECTIONS: SectionDef[] = [
     blurb: "Your RIDE identity, security, connected accounts and data.",
     keywords: "profile email sign in user account security two factor password sessions",
     staticKind: "account",
+  },
+  {
+    id: "plans",
+    label: "Plans & Billing",
+    icon: <CreditCard className="h-3.5 w-3.5" />,
+    blurb: "Your RIDE plan, student verification, team seats and billing.",
+    keywords: "plan billing subscription student team enterprise subscription",
+    staticKind: "plans",
   },
   {
     id: "appearance",
@@ -1135,6 +1145,9 @@ export function SettingsModal({ open, onOpenChange, initialSection }: { open: bo
     if (sec.staticKind === "account") {
       const { user } = auth;
       return user ? <AccountPane onOpenAuth={() => undefined} /> : <AuthView />;
+    }
+    if (sec.staticKind === "plans") {
+      return <PlansBillingPane />;
     }
     if (sec.staticKind === "workspace") {
       return (

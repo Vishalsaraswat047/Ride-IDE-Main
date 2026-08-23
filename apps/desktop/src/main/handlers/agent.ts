@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { IpcChannel, type PermissionDecision, type RunTaskRequest } from "@ride/contracts";
 import { AgentBridge, resolveOpencodeBin, SAFE_TOOLS } from "@ride/agent-bridge";
-import { resolveEndpoint } from "@ride/model-router";
+import { resolveModelEndpoint } from "@ride/model-router";
 import { redactSecrets, type PermissionDecisionRequest } from "@ride/permissions";
 import type { WorkspaceManager } from "../services/workspace";
 import { buildToolResolver, mcpBridge } from "../services/agentTools";
@@ -224,7 +224,7 @@ export function registerAgentHandlers(workspace: WorkspaceManager): void {
   ipcMain.handle(IpcChannel.agent.runTask, async (_e, req: RunTaskRequest) => {
     const ai = settingsManager.get().ai;
     let modelId = req.model;
-    let endpoint = modelId ? resolveEndpoint(modelId, ai) : undefined;
+    let endpoint = modelId ? resolveModelEndpoint(modelId, ai) : undefined;
     
     // If no model specified, use the default from model service (configured providers)
     if (!modelId) {
@@ -252,7 +252,7 @@ export function registerAgentHandlers(workspace: WorkspaceManager): void {
       } else {
         // Fallback to AI settings default
         modelId = ai.defaultModel;
-        endpoint = resolveEndpoint(modelId, ai);
+        endpoint = resolveModelEndpoint(modelId, ai);
       }
     }
     

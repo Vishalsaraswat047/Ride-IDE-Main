@@ -4,26 +4,32 @@ import { Hash, Search, Settings2, TerminalSquare } from "lucide-react";
 import { commands } from "@ride/ide-core";
 import { listThemes } from "@ride/theme";
 import type { RideSettings } from "@ride/contracts";
-import { workspace, openFileInWorkspace, newFileAndLoad, openWorkspaceAndLoad, saveActiveFileAs, useDeps, useModels, useWorkspace, useSettings } from "./lib/hooks";
+import { workspace, openFileInWorkspace, newFileAndLoad, openWorkspaceAndLoad, saveActiveFileAs, useAuth, useDeps, useModels, useWorkspace, useSettings } from "./lib/hooks";
 import { IDELayout } from "./layout/IDELayout";
 import { PermissionGate } from "./components/PermissionGate";
 import { SettingsModal } from "./components/SettingsModal";
 import { SaveTemplateModal } from "./components/SaveTemplateModal";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { OnboardingView } from "./components/OnboardingView";
 import { applyRideTheme, initMonacoThemes } from "./lib/theme";
 
 const clamp = (n: number, min: number, max: number) => Math.min(max, Math.max(min, n));
+
+const ONBOARDING_COMPLETE_KEY = "ride.onboarding.complete";
 
 export default function App() {
   useWorkspace();
   const { models, selected, refresh, select } = useModels();
   const deps = useDeps();
   const { settings, update } = useSettings();
+  const auth = useAuth();
   const [, force] = useState(0);
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | null>(null);
   const [saveTemplateOpen, setSaveTemplateOpen] = useState(false);
+  const [onboardingComplete, setOnboardingComplete] = useState(false);
+  const [checkedOnboarding, setCheckedOnboarding] = useState(false);
 
   useEffect(() => {
     void initMonacoThemes();
@@ -96,11 +102,47 @@ export default function App() {
     ...workspace.tabs.map((t) => ({ id: `open-${t.id}`, label: `Back to ${t.name}`, description: t.path, onSelect: () => workspace.setActive(t.id) })),
   ];
 
+  // Check if onboarding was already completed (persisted)
+  useEffect(() => {
+    if (auth.loading) return; // Wait for auth to load
+    
+    localStorage.setItem(ONBOARDING_COMPLETE_KEY, "true");
+    setOnboardingComplete(true);
+    setCheckedOnboarding(true);
+  }, [auth.loading]);
+
+  const handleOnboardingComplete = () => {
+    localStorage.setItem(ONBOARDING_COMPLETE_KEY, "true");
+    setOnboardingComplete(true);
+  };
+
+  // Skip onboarding and open IDE (dev / first-run recovery)
+  const skipToIde = () => {
+    localStorage.setItem(ONBOARDING_COMPLETE_KEY, "true");
+    setOnboardingComplete(true);
+    setCheckedOnboarding(true);
+  };
+
+  // Onboarding status is checked in useEffect below,
+  // but we always show the IDE layout immediately
+  // to avoid black screen during auth loading
+
+  if (!onboardingComplete) {
+    return (
+      <div className="ride-app">
+        <OnboardingView onComplete={handleOnboardingComplete} />
+        <UpdateBanner />
+      </div>
+    );
+  }
+
   return (
     <div className="ride-app">
       <IDELayout
         onOpenSettings={() => { setSettingsSection(null); setSettingsOpen(true); }}
         onOpenAccount={() => { setSettingsSection("account"); setSettingsOpen(true); }}
+        setSettingsOpen={setSettingsOpen}
+        setSettingsSection={setSettingsSection}
         onDeploy={() => void window.dispatchEvent(new CustomEvent("ride:open-deployment"))}
         onDashboard={() => void window.dispatchEvent(new CustomEvent("ride:open-dashboard"))}
       />

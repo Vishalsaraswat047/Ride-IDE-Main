@@ -1,0 +1,31 @@
+[project]
+name = "ride-ai-runtime"
+version = "0.1.0"
+description = "RIDE Local AI Runtime - FRODGE Model with SSD Streaming"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.0",
+    "transformers>=4.35",
+    "peft>=0.6",
+    "trl>=0.7",
+    "accelerate>=0.24",
+    "bitsandbytes>=0.41",
+    "llama-cpp-python>=0.2.0",
+    "psutil>=5.9",
+    "playwright>=1.40",
+    "pillow>=10.0",
+    "pyyaml>=6.0",
+    "numpy>=1.24",
+]
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ride*"]
+
+[tool.setuptools.package-dir]
+"" = "src"

@@ -1,0 +1,16 @@
+{
+  "id": "frodge-1.5b-q4",
+  "version": "0.1.0",
+  "architecture": "Qwen2.5-Coder",
+  "parameters": "1.5B",
+  "quantization": "Q4",
+  "format": "GGUF",
+  "context_length": 32768,
+  "minimum_ram": "4GB",
+  "recommended_ram": "8GB",
+  "storage_size": "1.1GB",
+  "cpu_support": true,
+  "gpu_support": false,
+  "description": "FRODGE 1.5B parameter model quantized to 4-bit for CPU inference, trained on RIDE trajectories",
+  "tags": ["code", "cpu-local", "quantized", "ride", "frodge"]
+}

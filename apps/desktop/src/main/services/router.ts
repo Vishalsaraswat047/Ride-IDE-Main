@@ -12,7 +12,7 @@ import {
   type TaskType,
 } from "@ride/contracts";
 
-const TIER_ORDER: readonly LocalAiTier[] = ["lite", "standard", "developer", "pro", "max"];
+const TIER_ORDER: readonly LocalAiTier[] = ["frodge", "lite", "standard", "developer", "pro", "max"];
 
 function tierIndex(t: LocalAiTier): number {
   return TIER_ORDER.indexOf(t);
@@ -26,17 +26,17 @@ function tierAt(i: number): LocalAiTier {
 
 const TASK_ROUTING: Record<TaskType, { minTier: LocalAiTier; baseComplexity: TaskComplexity; note: string }> = {
   chat: { minTier: "lite", baseComplexity: "level1", note: "conversation" },
-  codeCompletion: { minTier: "lite", baseComplexity: "level1", note: "completion" },
-  explanation: { minTier: "lite", baseComplexity: "level1", note: "explanation" },
-  documentation: { minTier: "lite", baseComplexity: "level1", note: "documentation" },
-  bugFix: { minTier: "standard", baseComplexity: "level2", note: "bug fixing" },
+  codeCompletion: { minTier: "frodge", baseComplexity: "level1", note: "completion" },
+  explanation: { minTier: "frodge", baseComplexity: "level1", note: "explanation" },
+  documentation: { minTier: "frodge", baseComplexity: "level1", note: "documentation" },
+  bugFix: { minTier: "frodge", baseComplexity: "level2", note: "bug fixing" },
   visualAnalysis: { minTier: "standard", baseComplexity: "level2", note: "visual analysis" },
   terminalOperation: { minTier: "standard", baseComplexity: "level2", note: "terminal" },
-  uiGeneration: { minTier: "standard", baseComplexity: "level2", note: "UI generation" },
-  refactoring: { minTier: "developer", baseComplexity: "level3", note: "refactoring" },
-  websiteGeneration: { minTier: "developer", baseComplexity: "level3", note: "website generation" },
-  applicationGeneration: { minTier: "developer", baseComplexity: "level3", note: "application generation" },
-  projectPlanning: { minTier: "developer", baseComplexity: "level3", note: "planning" },
+  uiGeneration: { minTier: "frodge", baseComplexity: "level2", note: "UI generation" },
+  refactoring: { minTier: "frodge", baseComplexity: "level3", note: "refactoring" },
+  websiteGeneration: { minTier: "frodge", baseComplexity: "level3", note: "website generation" },
+  applicationGeneration: { minTier: "frodge", baseComplexity: "level3", note: "application generation" },
+  projectPlanning: { minTier: "frodge", baseComplexity: "level3", note: "planning" },
   architecture: { minTier: "pro", baseComplexity: "level4", note: "architecture" },
 };
 

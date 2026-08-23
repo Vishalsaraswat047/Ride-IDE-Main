@@ -2,9 +2,10 @@ import { ipcMain } from "electron";
 import { IpcChannel } from "@ride/contracts";
 import type { RideTemplate, TemplateCreateRequest, TemplateSaveRequest } from "@ride/contracts";
 import type { WorkspaceManager } from "../services/workspace";
-import { getBuiltinTemplate, getBuiltinTemplates } from "../services/templates/catalog";
+import { getBuiltinTemplate } from "../services/templates/catalog";
 import { generateTemplate } from "../services/templates/engine/pipeline";
 import { previewFor } from "../services/templates/previews";
+import { copyLibraryTemplate, findLibraryTemplate, listLibraryTemplates } from "../services/templates/library";
 import { listUserTemplates, saveUserTemplate, deleteUserTemplate } from "../services/templates/store";
 import { installDependencies } from "../services/deps";
 import { settingsManager } from "../services/settings";
@@ -27,30 +28,22 @@ export async function installScaffoldDeps(dir: string): Promise<void> {
 
 export function registerTemplateHandlers(workspace: WorkspaceManager): void {
   ipcMain.handle(IpcChannel.template.list, async () => {
-    const builtin: RideTemplate[] = getBuiltinTemplates().map((t) => ({
-      id: t.id,
-      name: t.name,
-      description: t.description,
-      category: t.category,
-      section: t.section,
-      tags: t.tags,
-      framework: t.framework,
-      styling: t.styling,
-      ui: t.ui,
-      icons: t.icons,
-      animation: t.animation,
-      features: t.features,
-      aiCompatible: t.aiCompatible,
-      userGenerated: false,
-      questions: t.questions,
-      hasPreview: t.hasPreview,
-      customPrompt: t.customPrompt,
-      files: [],
-    }));
+    const builtin: RideTemplate[] = await listLibraryTemplates();
     return { builtin, users: await listUserTemplates() };
   });
 
   ipcMain.handle(IpcChannel.template.create, async (_e, req: TemplateCreateRequest) => {
+    const libraryDir = await findLibraryTemplate(req.templateId);
+    if (libraryDir) {
+      sendToRenderer(IpcChannel.template.progress, { phase: "starting" });
+      await copyLibraryTemplate(req.templateId, req.dest);
+      if (settingsManager.get().templates.autoInstallLibraries) {
+        sendToRenderer(IpcChannel.template.progress, { phase: "installing", pm: "detecting" });
+      }
+      await installScaffoldDeps(req.dest);
+      autoStartPreview(req.dest);
+      return openWorkspace(workspace, req.dest);
+    }
     const tpl = getBuiltinTemplate(req.templateId);
     if (!tpl) throw new Error(`Unknown template: ${req.templateId}`);
     sendToRenderer(IpcChannel.template.progress, { phase: "starting" });

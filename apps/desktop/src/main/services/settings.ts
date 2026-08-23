@@ -12,7 +12,7 @@ const DEFAULTS: RideSettings = {
   terminal: { shell: "", fontSize: 13, scrollback: 10000 },
   git: { autoFetch: false, confirmStashPop: true },
   ai: { providerMode: "remote", ollamaUrl: "http://localhost:11434", nvidiaUrl: "https://integrate.api.nvidia.com/v1", hasNvidiaKey: false, featherlessApiKey: "", defaultModel: "nvidia/llama-3.3-70b-instruct", autocomplete: true, agentAutoApprove: false, mcpServers: [] },
-  localAi: { mode: "auto", powerProfile: "balanced", autoEscalate: true, contextLimit: 8192, focusMode: true, idleUnloadSec: 120 },
+  localAi: { mode: "auto", powerProfile: "balanced", autoEscalate: true, contextLimit: 8192, focusMode: true, idleUnloadSec: 120, frodgeModelPath: "", frodgePort: 11435 },
   quinn: { planning: true, contextCompaction: true, compactionBudgetTokens: 8000, selfReview: true, projectMemory: true, memoryDecisionLimit: 5 },
   privacy: { telemetry: false, analytics: false, localOnly: true, saveSessionHistory: true },
   extensions: { enabled: [], autoUpdate: true },

@@ -18,13 +18,15 @@ import { getSystemInfo, recommendModel } from "./hardware";
 import { routeRequest, type RouteResult } from "./router";
 import { settingsManager } from "./settings";
 import { sendToRenderer } from "../index";
+import { app } from "electron";
+import { mkdir, writeFile, readFile, unlink } from "node:fs/promises";
+import { join, dirname, basename } from "node:path";
+import { createWriteStream } from "node:fs";
+import { pipeline } from "node:stream/promises";
 
 const exec = promisify(execFile);
 const OLLAMA_URL = "http://127.0.0.1:11434";
-const VERSION_POLL_MS = 500;
-const VERSION_POLL_ATTEMPTS = 30;
-const BUSY_LOAD_THRESHOLD = 85;
-const LOW_BATTERY_THRESHOLD = 25;
+const EXPERIMENTAL_SETTINGS = settingsManager.get().experimental;
 
 type PullLine = {
   status?: string;
@@ -43,6 +45,8 @@ export class LocalAiService extends EventEmitter {
   private systemCache: { at: number; info: SystemInfo } | null = null;
   private idleUnloadTimer: NodeJS.Timeout | null = null;
   private loadedModel: string | null = null;
+  private workflowCache: Map<string, { prompt: string; output: string; timestamp: number }> = new Map();
+  private frodgeModelPath: string = "";
 
   async getStatus(): Promise<LocalAiStatus> {
     const [available, serverRunning, system] = await Promise.all([
@@ -171,6 +175,239 @@ export class LocalAiService extends EventEmitter {
       }
     } catch {
       /* load probe unavailable — proceed */
+    }
+    return null;
+  }
+
+  /** FRODGE model management ──────────────────────────────────────────────── */
+
+  /** Get the FRODGE model path. */
+  getFrodgeModelPath(): string {
+    if (this.frodgeModelPath) return this.frodgeModelPath;
+    const possiblePaths = [
+      join(app.getPath("userData"), "models", "frodge-1.5b-q4", "model.gguf"),
+      join(process.resourcesPath, "models", "frodge-1.5b-q4", "model.gguf"),
+      join(__dirname, "..", "..", "..", "..", "models", "frodge-1.5b-q4", "model.gguf"),
+      join(app.getAppPath(), "..", "models", "frodge-1.5b-q4", "model.gguf"),
+    ];
+    for (const path of possiblePaths) {
+      try {
+        const { statSync } = require("node:fs");
+        if (statSync(path).isFile()) {
+          this.frodgeModelPath = path;
+          return path;
+        }
+      } catch { }
+    }
+    return "";
+  }
+
+  /** Set the FRODGE model path. */
+  setFrodgeModelPath(path: string): void {
+    this.frodgeModelPath = path;
+  }
+
+  /** Download the FRODGE model from Hugging Face. */
+  async downloadFrodgeModel(onProgress?: (progress: number, total: number) => void): Promise<{ ok: boolean; path?: string; error?: string }> {
+    const modelDir = join(app.getPath("userData"), "models", "frodge-1.5b-q4");
+    const modelPath = join(modelDir, "model.gguf");
+    const url = "https://huggingface.co/RIDE/frodge-1.5b-q4_km/resolve/main/frodge-1.5b-q4_km.gguf";
+    
+    try {
+      await mkdir(modelDir, { recursive: true });
+      
+      const controller = new AbortController();
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      
+      const total = Number(res.headers.get("content-length") ?? "0");
+      let downloaded = 0;
+      
+      const fileStream = createWriteStream(modelPath);
+      await pipeline(res.body!, fileStream, (err) => {
+        if (err) throw err;
+      });
+      
+      // For progress reporting, we'd need to wrap the stream
+      // This is a simplified version - in production you'd wrap the stream
+      if (onProgress && total > 0) {
+        const stats = require("node:fs").statSync(modelPath);
+        onProgress(stats.size, total);
+      }
+      
+      this.frodgeModelPath = modelPath;
+      return { ok: true, path: modelPath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /** Check if FRODGE model is installed. */
+  async isFrodgeModelInstalled(): Promise<boolean> {
+    const path = this.getFrodgeModelPath();
+    if (!path) return false;
+    try {
+      const { statSync } = require("node:fs");
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  /** Delete the FRODGE model. */
+  async deleteFrodgeModel(): Promise<{ ok: boolean; error?: string }> {
+    const path = this.getFrodgeModelPath();
+    if (!path) return { ok: false, error: "Model not found" };
+    try {
+      await unlink(path);
+      const modelDir = dirname(path);
+      const { readdirSync } = require("node:fs");
+      if (readdirSync(modelDir).length === 0) {
+        const { rmdirSync } = require("node:fs");
+        rmdirSync(modelDir);
+      }
+      this.frodgeModelPath = "";
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /** FRODGE server management ───────────────────────────────────────────── */
+
+  private frodgeProcess: ReturnType<typeof import("node:child_process").spawn> | null = null;
+  private frodgePort = 8080;
+  private frodgeReady = false;
+
+  /** Get FRODGE server status. */
+  async getFrodgeStatus(): Promise<{ running: boolean; port: number; pid?: number; modelLoaded?: boolean; error?: string }> {
+    if (!this.frodgeProcess || this.frodgeProcess.killed) {
+      return { running: false, port: this.frodgePort, error: "FRODGE server not running" };
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.frodgePort}/health`, { signal: AbortSignal.timeout(3000) });
+      if (res.ok) {
+        const data = await res.json() as { model_loaded?: boolean };
+        return { running: true, port: this.frodgePort, pid: this.frodgeProcess?.pid, modelLoaded: data.model_loaded };
+      }
+      return { running: false, port: this.frodgePort, error: "Health check failed" };
+    } catch {
+      return { running: false, port: this.frodgePort, error: "Server not responding" };
+    }
+  }
+
+  /** Start the FRODGE server. */
+  async startFrodgeServer(): Promise<{ running: boolean; port: number; pid?: number; modelLoaded?: boolean; error?: string }> {
+    if (this.frodgeProcess && !this.frodgeProcess.killed) {
+      return this.getFrodgeStatus();
+    }
+    
+    const modelPath = this.getFrodgeModelPath();
+    if (!modelPath) {
+      return { running: false, port: this.frodgePort, error: "FRODGE model not found. Download it first." };
+    }
+    
+    try {
+      const pythonExe = await this.findPython();
+      if (!pythonExe) {
+        return { running: false, port: this.frodgePort, error: "Python not found. Install Python 3.10+." };
+      }
+      
+      // Find frodge_server.py
+      const serverScript = this.findFrodgeServerScript();
+      if (!serverScript) {
+        return { running: false, port: this.frodgePort, error: "FRODGE server script not found." };
+      }
+      
+      this.frodgeProcess = require("node:child_process").spawn(pythonExe, [
+        serverScript,
+        "--model", modelPath,
+        "--port", String(this.frodgePort),
+        "--n-ctx", "8192",
+        "--n-threads", "4",
+        "--n-gpu-layers", "0"
+      ], {
+        detached: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: { ...process.env, PYTHONUNBUFFERED: "1" }
+      });
+      
+      this.frodgeProcess.stdout?.on("data", (data: Buffer) => {
+        const msg = data.toString().trim();
+        if (msg) console.log(`[FRODGE] ${msg}`);
+      });
+      
+      this.frodgeProcess.stderr?.on("data", (data: Buffer) => {
+        const msg = data.toString().trim();
+        if (msg) console.error(`[FRODGE-err] ${msg}`);
+      });
+      
+      this.frodgeProcess.on("exit", (code: number | null) => {
+        console.log(`[FRODGE] Server exited with code ${code}`);
+        this.frodgeProcess = null;
+        this.frodgeReady = false;
+      });
+      
+      // Wait for server to be ready
+      for (let i = 0; i < 60; i++) { // 2 minutes max
+        await new Promise(r => setTimeout(r, 2000));
+        try {
+          const res = await fetch(`http://127.0.0.1:${this.frodgePort}/health`, { signal: AbortSignal.timeout(3000) });
+          if (res.ok) {
+            const data = await res.json() as { model_loaded?: boolean };
+            if (data.model_loaded) {
+              this.frodgeReady = true;
+              return { running: true, port: this.frodgePort, pid: this.frodgeProcess?.pid, modelLoaded: true };
+            }
+          }
+        } catch { }
+      }
+      
+      return { running: false, port: this.frodgePort, error: "Server did not become ready in time" };
+    } catch (err) {
+      return { running: false, port: this.frodgePort, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /** Stop the FRODGE server. */
+  async stopFrodgeServer(): Promise<void> {
+    if (this.frodgeProcess && !this.frodgeProcess.killed) {
+      this.frodgeProcess.kill();
+      this.frodgeProcess = null;
+      this.frodgeReady = false;
+    }
+  }
+
+  private async findPython(): Promise<string | null> {
+    const candidates = [
+      "python3",
+      "python",
+      "C:\\Python311\\python.exe",
+      "C:\\Python310\\python.exe",
+      "C:\\Python312\\python.exe",
+      "C:\\Python313\\python.exe",
+    ];
+    for (const cmd of candidates) {
+      try {
+        await require("node:child_process").execFile(cmd, ["--version"], { timeout: 2000, windowsHide: true });
+        return cmd;
+      } catch { }
+    }
+    return null;
+  }
+
+  private findFrodgeServerScript(): string | null {
+    const candidates = [
+      join(__dirname, "..", "..", "..", "..", "model", "frodge_server.py"),
+      join(process.resourcesPath, "app.asar.unpacked", "model", "frodge_server.py"),
+      join(app.getAppPath(), "..", "model", "frodge_server.py"),
+    ];
+    const { statSync } = require("node:fs");
+    for (const path of candidates) {
+      try {
+        if (statSync(path).isFile()) return path;
+      } catch { }
     }
     return null;
   }

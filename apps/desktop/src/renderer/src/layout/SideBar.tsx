@@ -38,7 +38,17 @@ export function SideBar({ activity, width, onResize, projectState, setProjectSta
   const renderContent = () => {
     switch (activity) {
       case "explorer":
-        return <ExplorerContent onOpenFile={(p) => void openFileInWorkspace(workspace, p)} onRefresh={() => void refreshTree(workspace)} gitStatus={gitStatusMap} />;
+        return (
+          <ExplorerContent
+            onOpenFile={(p) => void openFileInWorkspace(workspace, p)}
+            onRefresh={() => void refreshTree(workspace)}
+            gitStatus={gitStatusMap}
+            onCreateFile={(parent, name) => window.ride.workspace.createFile(joinPath(parent, name), "").then(async (r) => { await refreshTree(workspace); return r.ok ? joinPath(parent, name) : null; })}
+            onCreateFolder={(parent, name) => window.ride.workspace.createDirectory(joinPath(parent, name)).then(async (r) => { await refreshTree(workspace); return r.ok ? joinPath(parent, name) : null; })}
+            onRename={async (from, to) => { await window.ride.workspace.rename(from, to); const tab = workspace.tabs.find((t) => t.path === from); if (tab) workspace.renameTab(tab.id, to); await refreshTree(workspace); }}
+            onDelete={async (path) => { await window.ride.workspace.delete(path); const tab = workspace.tabs.find((t) => t.path === path); if (tab) workspace.closeTab(tab.id); await refreshTree(workspace); }}
+          />
+        );
       case "search":
         return <SearchContent />;
       case "git":
@@ -118,7 +128,23 @@ export function SideBar({ activity, width, onResize, projectState, setProjectSta
   );
 }
 
-function ExplorerContent({ onOpenFile, onRefresh, gitStatus }: { onOpenFile: (p: string) => void; onRefresh: () => void; gitStatus: Record<string, string> }) {
+function ExplorerContent({
+  onOpenFile,
+  onRefresh,
+  gitStatus,
+  onCreateFile,
+  onCreateFolder,
+  onRename,
+  onDelete,
+}: {
+  onOpenFile: (p: string) => void;
+  onRefresh: () => void;
+  gitStatus: Record<string, string>;
+  onCreateFile?: (parent: string, name: string) => Promise<string | null>;
+  onCreateFolder?: (parent: string, name: string) => Promise<string | null>;
+  onRename?: (from: string, to: string) => Promise<void>;
+  onDelete?: (path: string) => Promise<void>;
+}) {
   return (
     <FileTree
       tree={workspace.tree}
@@ -126,8 +152,16 @@ function ExplorerContent({ onOpenFile, onRefresh, gitStatus }: { onOpenFile: (p:
       onOpen={(p) => void onOpenFile(p)}
       onRefresh={onRefresh}
       gitStatus={gitStatus}
+      onCreateFile={onCreateFile}
+      onCreateFolder={onCreateFolder}
+      onRename={onRename}
+      onDelete={onDelete}
     />
   );
+}
+
+function joinPath(parent: string, name: string): string {
+  return parent.replace(/[\\/]+$/, "") + "\\" + name.replace(/\//g, "\\");
 }
 
 function SearchContent() {

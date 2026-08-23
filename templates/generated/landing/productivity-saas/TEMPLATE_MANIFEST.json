@@ -1,0 +1,20 @@
+{
+  "id": "productivity-saas",
+  "name": "Productivity SaaS",
+  "description": "Workspace tools for modern teams",
+  "version": "0.1.0",
+  "categories": [
+    "landing"
+  ],
+  "sections": [
+    "hero",
+    "features",
+    "pricing"
+  ],
+  "components": [
+    "Button",
+    "Card"
+  ],
+  "framework": "react",
+  "tailwindVersion": "4"
+}

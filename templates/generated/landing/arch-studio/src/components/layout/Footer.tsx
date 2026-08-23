@@ -1,0 +1,2 @@
+import { FC } from "react";
+export const Footer: FC = () => <footer class="border-t border-text-gray-600 bg-bg-white py-12"><div class="max-w-7xl mx-auto px-6"><p class="text-text-gray-600 text-sm copyright">2024 RIDE. All rights reserved.</p></div></footer>;

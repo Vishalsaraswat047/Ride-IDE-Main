@@ -4,7 +4,7 @@ import { join, dirname, basename } from "node:path";
 import { IpcChannel, type WorkspaceOpenResult } from "@ride/contracts";
 import type { WorkspaceManager } from "../services/workspace";
 import { PolicyEngine } from "@ride/permissions";
-import { getBuiltinTemplates } from "../services/templates/catalog";
+import { listLibraryTemplates } from "../services/templates/library";
 import { scaffoldTemplate } from "../services/templates/scaffold";
 import { settingsManager } from "../services/settings";
 import { installDependencies } from "../services/deps";
@@ -71,12 +71,13 @@ export function registerWorkspaceHandlers(workspace: WorkspaceManager): void {
   });
 
   ipcMain.handle(IpcChannel.workspace.projectCards, async () => {
-    return getBuiltinTemplates().map((b) => ({
-      id: b.id,
-      name: b.name,
-      description: b.description,
-      tags: b.tags,
-      category: b.category,
+    const templates = await listLibraryTemplates();
+    return templates.map((t) => ({
+      id: t.id,
+      name: t.name,
+      description: t.description,
+      tags: t.tags,
+      category: t.category,
     }));
   });
 

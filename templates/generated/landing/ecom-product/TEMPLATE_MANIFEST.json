@@ -1,0 +1,19 @@
+{
+  "id": "ecom-product",
+  "name": "E-commerce Product Launch",
+  "description": "Showcasing a new product with launch timeline and features",
+  "version": "0.1.0",
+  "categories": [
+    "landing"
+  ],
+  "sections": [
+    "hero",
+    "features"
+  ],
+  "components": [
+    "Button",
+    "Card"
+  ],
+  "framework": "react",
+  "tailwindVersion": "4"
+}

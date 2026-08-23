@@ -1,4 +1,4 @@
-﻿import { ipcMain } from "electron";
+import { ipcMain } from "electron";
 import { IpcChannel } from "@ride/contracts";
 import { authService } from "../services/auth";
 import { accountService } from "../services/account";
@@ -71,6 +71,8 @@ ipcMain.handle(IpcChannel.auth.refreshSession, () => authService.refreshSession(
   ipcMain.handle(IpcChannel.auth.getCurrentPlanName, () => authService.getCurrentPlanName());
 
   ipcMain.handle(IpcChannel.auth.getCurrentBillingPlan, () => authService.getCurrentBillingPlan());
+
+  ipcMain.handle(IpcChannel.auth.listPlans, () => authService.listPlans());
 
   // Account services
   ipcMain.handle(IpcChannel.account.getProfile, () => accountService.getProfile());

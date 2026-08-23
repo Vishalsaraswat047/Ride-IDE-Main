@@ -241,21 +241,45 @@ body {
   --monaco-hover-border-color: var(--color-hairline);
 }
 
+/* ─── Centralized z-index scale (RIDE rebuild §26) ────────────────────────── */
+
+:root {
+  --z-base: 0;
+  --z-workspace: 10;
+  --z-sticky: 20;
+  --z-panels: 30;
+  --z-dropdowns: 100;
+  --z-context-menus: 200;
+  --z-dialogs: 500;
+  --z-command-palette: 700;
+  --z-critical: 1000;
+}
+
 /* ─── RIDE Application Layout ──────────────────────────────────────────────── */
 
 .ride-app {
   height: 100vh;
-  display: grid;
-  grid-template-rows: var(--ride-titlebar-height) minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   background: var(--color-canvas);
   color: var(--color-ink);
 }
 
+/*
+ * IDE shell hierarchy (RIDE rebuild §2):
+ *   row 1: application header (logo + project selector + window controls)
+ *   row 2: menu bar (File / Edit / Selection / View / Go / Run / Terminal / Help)
+ *   row 3: main workspace (activity rail | sidebar | editor | AI panel) + bottom panel
+ *
+ * The rows must match the three grid children (TopBar, MenuBar, .ride-body).
+ * A two-row template with three children pushed .ride-body into an implicit
+ * auto-sized row — that was the root cause of the overlapping panels.
+ */
 .ride-ide {
   height: 100vh;
   display: grid;
-  grid-template-rows: var(--ride-titlebar-height) minmax(0, 1fr);
+  grid-template-rows: var(--ride-titlebar-height) var(--ride-menubar-height, 26px) minmax(0, 1fr);
   overflow: hidden;
   background: var(--color-canvas);
   color: var(--color-ink);
@@ -273,9 +297,86 @@ body {
   z-index: 10;
 }
 
+.ride-body {
+  display: grid;
+  grid-template-columns: var(--ride-sidebar-width) minmax(0, 1fr) var(--ride-side-panel-width);
+  grid-template-rows: var(--ride-activitybar-width) minmax(0, 1fr) var(--ride-bottom-panel-height);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-canvas);
+}
+
+/* ─── MenuBar ──────────────────────────────────────────────────────────────── */
+
+.ride-menubar {
+  position: relative;
+  height: var(--ride-menubar-height, 26px);
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--color-hairline);
+  background: var(--color-canvas-soft);
+  padding: 0 8px;
+  flex-shrink: 0;
+  z-index: var(--z-sticky);
+}
+
+.ride-menubar .ride-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--color-ink);
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  outline: none;
+  transition: background 150ms ease;
+}
+
+.ride-menubar .ride-dropdown-item:hover:not(:disabled) {
+  background: var(--color-canvas);
+}
+
+.ride-menubar .ride-dropdown-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ride-menubar .ride-dropdown-item .text-accent {
+  color: var(--color-brand-orange);
+}
+
+.ride-menubar .ride-dropdown-item .text-mute {
+  color: var(--color-muted);
+}
+
+.ride-menubar .ride-dropdown-item .rounded.bg-black\/5 {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.ride-menubar .dark .rounded.bg-black\/5 {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.ride-menubar .text-ink {
+  color: var(--color-ink);
+}
+
+.ride-menubar .text-fg {
+  color: var(--color-ink);
+}
+
+.ride-menubar .bg-accent\/15 {
+  background: rgba(249, 115, 22, 0.15);
+}
+
 /* ─── New TopBar ───────────────────────────────────────────────────────────── */
 
 .ride-topbar {
+  position: relative;
   height: var(--ride-titlebar-height);
   display: flex;
   align-items: center;
@@ -284,7 +385,7 @@ body {
   background: var(--color-canvas-soft);
   padding: 0 16px;
   flex-shrink: 0;
-  z-index: 10;
+  z-index: var(--z-sticky);
 }
 
 .ride-topbar-left {
@@ -448,8 +549,10 @@ body {
   border: 1px solid var(--color-hairline);
   border-radius: 8px;
   box-shadow: var(--shadow-level-4);
-  z-index: 50;
+  z-index: var(--z-dropdowns);
   overflow: hidden;
+  opacity: 1;
+  backdrop-filter: none;
 }
 
 .ride-project-dropdown {
@@ -461,9 +564,11 @@ body {
   border: 1px solid var(--color-hairline);
   border-radius: 8px;
   box-shadow: var(--shadow-level-4);
-  z-index: 50;
+  z-index: var(--z-dropdowns);
   overflow: hidden;
   padding: 4px;
+  opacity: 1;
+  backdrop-filter: none;
 }
 
 .ride-dropdown-item {
@@ -485,20 +590,36 @@ body {
   background: var(--color-canvas-soft);
 }
 
-/* ─── Body grid: activitybar | sidebar | handle | main | handle | side panel ── */
+/* ─── Body grid: activitybar | sidebar | handle | main | handle | side panel ──
+ * Row 1: the full-height workspace row (activity rail, sidebar, editor, AI panel).
+ * Row 2: the bottom-panel drag handle (spans every column — full-width drag).
+ * Row 3: the bottom panel; its height is driven by --ride-bottom-panel-height
+ *        so the drag handle can resize it freely between min/max bounds.
+ */
 
 .ride-body {
   display: grid;
   grid-template-columns:
     var(--ride-activitybar-width) var(--ride-sidebar-width) var(--ride-resize-height)
     minmax(0, 1fr) var(--ride-resize-height) var(--ride-side-panel-width);
-  grid-template-rows: minmax(0, 1fr) var(--ride-resize-height) var(--ride-bottom-panel-height);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   overflow: hidden;
+  position: relative;
+  z-index: var(--z-workspace);
+}
+
+.ride-resize-handle--horizontal {
+  grid-column: 1 / -1;
 }
 
 .ride-bottom-panel {
   grid-column: 1 / -1;
+  height: var(--ride-bottom-panel-height);
+}
+
+.ride-bottom-panel.collapsed {
+  height: 28px;
 }
 
 /* ─── Activity Bar ─────────────────────────────────────────────────────────── */
@@ -732,7 +853,8 @@ body {
   --ride-tabs-height: 36px;
   --ride-panel-header-height: 32px;
   --ride-resize-height: 4px;
-  --ride-bottom-panel-height: 224px;
+  --ride-menubar-height: 26px;
+  --ride-bottom-panel-height: 280px;
   --ride-titlebar-height: 40px;
   --ride-sidebar-width: 240px;
   --ride-side-panel-width: 384px;
@@ -752,6 +874,7 @@ body {
   background: var(--color-canvas-soft);
   border-color: var(--color-hairline);
   transition: background-color 150ms ease;
+  position: relative;
 }
 
 .ride-resize-handle--vertical {
@@ -765,9 +888,36 @@ body {
   flex-shrink: 0;
 }
 
+/* Visible drag affordance: a subtle center line that glows on hover. */
+.ride-resize-handle--horizontal::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-50%);
+  background: var(--color-hairline-strong);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
 .ride-resize-handle:hover {
   background-color: var(--color-link);
   opacity: 0.4;
+}
+
+/* ─── Deployment overlay (grid-placed, never overlaps the shell) ──────────── */
+
+.ride-deploy-overlay {
+  grid-column: 6;
+  grid-row: 1;
+  background: var(--color-canvas);
+  border-left: 1px solid var(--color-hairline);
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  z-index: var(--z-panels);
 }
 
 /* ─── Tabs ─────────────────────────────────────────────────────────────────── */

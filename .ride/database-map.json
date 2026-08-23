@@ -1,0 +1,29 @@
+{
+  "models": [
+    {
+      "name": "has",
+      "file": "llama.cpp\\conversion\\llama.py"
+    },
+    {
+      "name": "module",
+      "file": "llama.cpp\\conversion\\__init__.py"
+    },
+    {
+      "name": "module",
+      "file": "llama.cpp\\conversion\\__init__.py"
+    },
+    {
+      "name": "has",
+      "file": "llama.cpp\\examples\\convert_legacy_llama.py"
+    },
+    {
+      "name": "file",
+      "file": "llama.cpp\\examples\\convert_legacy_llama.py"
+    }
+  ],
+  "migrations": [
+    "llama.cpp\\tools\\ui\\src\\lib\\services\\migration.service.ts",
+    "llama.cpp\\tools\\ui\\tests\\client\\settings-render-keys-migration.svelte.test.ts"
+  ],
+  "schemas": []
+}

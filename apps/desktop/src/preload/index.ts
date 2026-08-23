@@ -1,5 +1,20 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
 import { IpcChannel, type PermissionDecision, type RunTaskRequest } from "@ride/contracts";
+import * as fs from "fs";
+import * as path from "path";
+import * as os from "os";
+
+// File logging for renderer process
+const logFile = path.join(os.homedir(), "ride-renderer.log");
+function writeToLogFile(level: string, ...args: unknown[]) {
+  const msg = args.map(a => typeof a === "object" ? JSON.stringify(a) : String(a)).join(" ");
+  const line = `[${new Date().toISOString()}] [${level}] ${msg}\n`;
+  try {
+    fs.appendFileSync(logFile, line);
+  } catch (e) {
+    // Ignore file write errors
+  }
+}
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   return ipcRenderer.invoke(channel, ...args) as Promise<T>;
@@ -93,9 +108,13 @@ const api = {
   app: {
     getInfo: () => invoke<{ version: string; platform: string; arch: string; node: string; electron: string }>(IpcChannel.app.getInfo),
     openExternal: (url: string) => invoke<{ ok: boolean }>(IpcChannel.app.openExternal, url),
+    openFileDialog: () => invoke<string | null>(IpcChannel.app.openFileDialog),
     showItemInFolder: (path: string) => invoke<{ ok: boolean }>(IpcChannel.app.showItemInFolder, path),
     pickFolder: () => invoke<string | null>(IpcChannel.app.pickFolder),
     pickZip: () => invoke<string | null>(IpcChannel.app.pickZip),
+    quit: () => invoke<{ ok: boolean }>(IpcChannel.app.quit),
+    toggleFullScreen: () => invoke<{ ok: boolean }>(IpcChannel.app.toggleFullScreen),
+    toggleDevTools: () => invoke<{ ok: boolean }>(IpcChannel.app.toggleDevTools),
     quitAndInstall: () => invoke<{ ok: boolean }>(IpcChannel.app.quitAndInstall),
     checkForUpdates: () => invoke<{ available: boolean; version?: string }>(IpcChannel.app.checkForUpdates),
     setReleaseChannel: (channel: "stable" | "beta" | "alpha") => invoke<{ ok: boolean }>(IpcChannel.app.setReleaseChannel, channel),
@@ -182,6 +201,14 @@ const api = {
       invoke<import("@ride/contracts").OAuthPollResult>(IpcChannel.auth.oauthPoll, providerId),
     getCurrentPlanName: () => invoke<string>(IpcChannel.auth.getCurrentPlanName),
     getCurrentBillingPlan: () => invoke<import("@ride/contracts").BillingPlan | null>(IpcChannel.auth.getCurrentBillingPlan),
+    // Student verification
+    listPlans: () => invoke<import("@ride/contracts").BillingPlan[]>(IpcChannel.auth.listPlans),
+    setAccountType: (type: string) => invoke<import("@ride/contracts").UserAccount | null>(IpcChannel.auth.setAccountType, type),
+    studentLookup: (email: string) => invoke<import("@ride/contracts").StudentLookupResult>(IpcChannel.auth.studentLookup, email),
+    studentSendCode: (email: string) => invoke<import("@ride/contracts").StudentSendCodeResult>(IpcChannel.auth.studentSendCode, email),
+    studentVerifyCode: (email: string, code: string) => invoke<import("@ride/contracts").StudentVerifyCodeResult>(IpcChannel.auth.studentVerifyCode, email, code),
+    studentGetStatus: () => invoke<import("@ride/contracts").StudentStatusResult>(IpcChannel.auth.studentGetStatus),
+    studentRevoke: () => invoke<import("@ride/contracts").UserAccount | null>(IpcChannel.auth.studentRevoke),
     onChanged: (cb: (event: Record<string, unknown>) => void) => on(IpcChannel.auth.authChanged, cb),
   },
   account: {
@@ -312,7 +339,7 @@ const api = {
     exportToGitHub: (input: { workspacePath: string; repoName: string; visibility?: "public" | "private" }) =>
       invoke<import("@ride/contracts").ShareExportResult>(IpcChannel.share.exportToGitHub, input),
   },
-  localAi: {
+localAi: {
     status: () => invoke<import("@ride/contracts").LocalAiStatus>(IpcChannel.localAi.status),
     installRuntime: () => invoke<{ ok: boolean; error?: string }>(IpcChannel.localAi.installRuntime),
     pullModel: (tag: string) => invoke<{ ok: boolean }>(IpcChannel.localAi.pullModel, tag),
@@ -323,6 +350,21 @@ const api = {
       on(IpcChannel.localAi.pullProgress, cb),
     onChatEvent: (cb: (event: import("@ride/contracts").LocalChatEvent) => void) =>
       on(IpcChannel.localAi.chatEvent, cb),
+  },
+  frodge: {
+    getStatus: () => invoke<import("@ride/contracts").FrodgeServerStatus>(IpcChannel.frodge.getStatus),
+    start: () => invoke<import("@ride/contracts").FrodgeServerStatus>(IpcChannel.frodge.start),
+    stop: () => invoke<import("@ride/contracts").FrodgeServerStatus>(IpcChannel.frodge.stop),
+    restart: () => invoke<import("@ride/contracts").FrodgeServerStatus>(IpcChannel.frodge.restart),
+    ensureRunning: () => invoke<import("@ride/contracts").FrodgeServerStatus>(IpcChannel.frodge.ensureRunning),
+    getModelPath: () => invoke<string>(IpcChannel.frodge.getModelPath),
+    downloadModel: () => invoke<{ ok: boolean; path?: string; error?: string }>(IpcChannel.frodge.downloadModel),
+    isModelInstalled: () => invoke<boolean>(IpcChannel.frodge.isModelInstalled),
+    deleteModel: () => invoke<{ ok: boolean; error?: string }>(IpcChannel.frodge.deleteModel),
+    onDownloadProgress: (cb: (event: { progress: number; total: number }) => void) =>
+      on(IpcChannel.frodge.downloadProgress, cb),
+    onStatusChanged: (cb: (event: import("@ride/contracts").FrodgeServerStatus) => void) =>
+      on(IpcChannel.frodge.statusChanged, cb),
   },
   galaxy: {
     list: () =>
@@ -407,6 +449,19 @@ const api = {
       ),
     onChange: (cb: (payload: { type: string; manifestId?: string; listingId?: string }) => void) =>
       on(IpcChannel.plugins.changed, cb),
+  },
+  // Generic send function for renderer-to-main communication
+  send: (channel: string, ...args: unknown[]) => ipcRenderer.send(channel, ...args),
+  // File logging for renderer process
+  logToFile: (level: string, ...args: unknown[]) => {
+    const msg = args.map(a => typeof a === "object" ? JSON.stringify(a) : String(a)).join(" ");
+    const line = `[${new Date().toISOString()}] [${level}] ${msg}\n`;
+    try {
+      const logFile = path.join(os.homedir(), "ride-renderer.log");
+      fs.appendFileSync(logFile, `[${new Date().toISOString()}] [${level}] ${args.map(a => typeof a === "object" ? JSON.stringify(a) : String(a)).join(" ")}\n`);
+    } catch (e) {
+      // Ignore
+    }
   },
 };
 

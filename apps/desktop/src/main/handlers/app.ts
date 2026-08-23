@@ -1,4 +1,5 @@
 import { ipcMain, app, shell, dialog } from "electron";
+import { autoUpdater } from "electron-updater";
 import { IpcChannel } from "@ride/contracts";
 import { checkForUpdatesNow, setReleaseChannel, getCurrentChannel } from "../updater";
 
@@ -37,7 +38,7 @@ export function registerAppHandlers(): void {
   });
 
   ipcMain.handle(IpcChannel.app.quitAndInstall, () => {
-    app.quit();
+    autoUpdater.quitAndInstall(false, true);
     return { ok: true };
   });
 

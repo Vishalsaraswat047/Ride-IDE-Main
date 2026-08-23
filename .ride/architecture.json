@@ -1,0 +1,10 @@
+{
+  "pattern": "unknown",
+  "state_management": null,
+  "styling": null,
+  "routing": null,
+  "api_layer": null,
+  "database": null,
+  "testing": null,
+  "build_tool": null
+}

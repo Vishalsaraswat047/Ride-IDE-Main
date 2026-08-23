@@ -10,6 +10,9 @@ export interface AgentBridgeEvents {
   permissionRequest: (request: PermissionRequest) => void;
   done: (sessionId: string, ok: boolean) => void;
   exit: (sessionId: string, code: number | null) => void;
+  checkpoint: (sessionId: string, checkpointData: CheckpointData) => void;
+  pauseRequested: (sessionId: string) => void;
+  resumeRequested: (sessionId: string) => void;
 }
 
 export interface PermissionRequest {
@@ -18,6 +21,15 @@ export interface PermissionRequest {
   tool: string;
   callID: string;
   input: unknown;
+}
+
+export interface CheckpointData {
+  sessionId: string;
+  timestamp: number;
+  messageCount: number;
+  touched: string[];
+  usage: SessionUsage;
+  plan?: AgentPlan;
 }
 
 interface PermissionRecord extends PermissionRequest {
@@ -315,6 +327,7 @@ export class AgentBridge extends EventEmitter {
   private silentTexts = new Map<string, string>();
   private touched = new Map<string, string[]>();
   private turnText = new Map<string, string>();
+  private checkpoints = new Map<string, CheckpointData[]>();
 
   override on(event: "event", listener: (event: unknown) => void): this;
   override on(event: "sessionStarted", listener: (session: RideSession) => void): this;
@@ -434,7 +447,7 @@ export class AgentBridge extends EventEmitter {
    * emitted and no permission prompts are raised (autoApprove). Resolves with
    * the accumulated assistant text when the run completes.
    */
-  async runBackgroundTask(req: RunTaskInput): Promise<string> {
+async runBackgroundTask(req: RunTaskInput): Promise<string> {
     const sessionId = req.sessionId ?? randomUUID();
     const endpoint = req.endpoint;
     if (!endpoint?.apiKey) {
@@ -459,11 +472,11 @@ export class AgentBridge extends EventEmitter {
 
     let error: unknown = null;
     try {
-if (req.tools) {
-      await this.toolLoop(sessionId, endpoint, messages, new AbortController().signal, { ...req, silent: true });
-    } else {
-      await this.chatStream(sessionId, endpoint, messages, new AbortController().signal, { ...req, silent: true });
-    }
+      if (req.tools) {
+        await this.toolLoop(sessionId, endpoint, messages, new AbortController().signal, { ...req, silent: true });
+      } else {
+        await this.chatStream(sessionId, endpoint, messages, new AbortController().signal, { ...req, silent: true });
+      }
     } catch (err) {
       error = err;
     } finally {
@@ -492,6 +505,9 @@ if (req.tools) {
     for (let iter = 0; iter < maxIterations; iter++) {
       if (req.quinn?.compactionBudget) {
         await this.maybeCompact(sessionId, messages, req);
+      }
+      if (iter % 3 === 0) {
+        this.saveCheckpoint(sessionId);
       }
 
       const payload: Record<string, unknown> = {
@@ -849,6 +865,50 @@ if (req.tools) {
     this.setStatus(sessionId, "cancelled");
   }
 
+  saveCheckpoint(sessionId: string): CheckpointData | null {
+    const session = this.sessions.get(sessionId);
+    if (!session) return null;
+    const checkpoint: CheckpointData = {
+      sessionId,
+      timestamp: Date.now(),
+      messageCount: session.messageCount,
+      touched: this.touched.get(sessionId) ?? [],
+      usage: this.getUsageForSession(sessionId)!,
+      plan: session.status === "running" ? undefined : undefined,
+    };
+    if (!this.checkpoints.has(sessionId)) this.checkpoints.set(sessionId, []);
+    this.checkpoints.get(sessionId)!.push(checkpoint);
+    this.emit("checkpoint", sessionId, checkpoint);
+    return checkpoint;
+  }
+
+  restoreCheckpoint(checkpoint: CheckpointData): void {
+    const session = this.sessions.get(checkpoint.sessionId);
+    if (!session) return;
+    this.touched.set(checkpoint.sessionId, checkpoint.touched);
+    this.emit("sessionStatus", checkpoint.sessionId, "running");
+  }
+
+  pause(sessionId: string): void {
+    const abort = this.aborts.get(sessionId);
+    if (abort) {
+      abort.abort();
+      this.setStatus(sessionId, "awaiting-permission");
+      this.emit("pauseRequested", sessionId);
+    }
+  }
+
+  resume(sessionId: string, prompt?: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.setStatus(sessionId, "running");
+    if (prompt) {
+      void this.runTask({ sessionId, prompt, cwd: session.cwd, autoApprove: true });
+    } else {
+      this.emit("resumeRequested", sessionId);
+    }
+  }
+
   getSession(id: string): RideSession | undefined {
     return this.sessions.get(id);
   }
@@ -882,6 +942,11 @@ if (req.tools) {
       estimatedCost: estimatedCost / 1_000_000,
       lastEventAt: this.lastUsageAt,
     };
+  }
+
+  private getUsageForSession(sessionId: string): SessionUsage {
+    const u = this.usage.get(sessionId) ?? { promptTokens: 0, completionTokens: 0, estimatedCost: 0 };
+    return { promptTokens: u.promptTokens, completionTokens: u.completionTokens, estimatedCost: u.estimatedCost };
   }
 
   /** Backward-compatible plain streaming chat (used when no tools are requested). */

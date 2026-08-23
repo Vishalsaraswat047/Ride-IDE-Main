@@ -1,0 +1,20 @@
+{
+  "id": "arch-studio",
+  "name": "Architecture Studio",
+  "description": "Showcasing architectural projects and design portfolio",
+  "version": "0.1.0",
+  "categories": [
+    "landing"
+  ],
+  "sections": [
+    "hero",
+    "features",
+    "testimonials"
+  ],
+  "components": [
+    "Button",
+    "Card"
+  ],
+  "framework": "react",
+  "tailwindVersion": "4"
+}

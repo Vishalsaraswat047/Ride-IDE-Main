@@ -32,8 +32,8 @@ if (generated) {
     console.log("║  RIDE MASTER PANEL — first-run admin created                 ║");
     console.log(`║  Email   : ${email}`);
     console.log(`║  Password: ${password}`);
-    console.log("║  Change it from Settings → Security.                         ║");
-    console.log("╚═══════════════════════════════════════════════════════════════╝");
+console.log("║  Change it from Settings → Security.                         ║");
+    console.log("╚════════════════════════════════════════════════════════════════╝");
     console.log("");
   }
 }

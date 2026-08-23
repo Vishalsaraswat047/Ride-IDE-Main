@@ -3,6 +3,7 @@ productName: RIDE
 copyright: "Copyright © 2026 RIDE"
 directories:
   output: output
+  buildResources: resources
 files:
   - out/**/*
   - resources/**/*
@@ -11,23 +12,29 @@ files:
 extraResources:
   - from: resources
     to: resources
+    filter:
+      - "**/*"
+      - "!**/*.nsi"
+      - "!**/*.bmp"
+      - "!**/license.txt"
 npmRebuild: false
 win:
-  target:
-    - nsis
+  target: nsis
   icon: resources/icon.ico
+  requestedExecutionLevel: asInvoker
+  executableName: RIDE
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
-  createDesktopShortcut: true
+  createDesktopShortcut: always
   createStartMenuShortcut: true
   shortcutName: RIDE
   uninstallDisplayName: RIDE IDE
-  # Installer metadata
   installerIcon: resources/icon.ico
   uninstallerIcon: resources/icon.ico
-  # Staged rollout support via GitHub Releases
-  # The installer will check for updates from the configured channel
+  installerHeaderIcon: resources/icon.ico
+  license: resources/license.txt
+  artifactName: RIDE-Setup-${version}.exe
 publish:
   - provider: github
     owner: Vishalsaraswat047

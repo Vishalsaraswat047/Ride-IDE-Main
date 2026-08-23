@@ -4,13 +4,49 @@ import { join, dirname } from "node:path";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import type { ScheduledTask, TaskRunHistory } from "@ride/contracts";
-import { resolveEndpoint } from "@ride/model-router";
+import { resolveModelEndpoint } from "@ride/model-router";
 import type { WorkspaceManager } from "./workspace";
 import { buildToolResolver } from "./agentTools";
 import { settingsManager } from "./settings";
 
 const MS_MINUTE = 60_000;
 const CHECK_INTERVAL = 30_000;
+
+export interface AutomationStep {
+  id: string;
+  name: string;
+  type: "tool" | "model" | "script" | "conditional";
+  tool?: string;
+  prompt?: string;
+  model?: string;
+  command?: string;
+  condition?: string;
+  then?: string; // Next step ID to execute
+  else?: string; // Alternative step ID
+  description?: string;
+}
+
+export interface AutomationWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  trigger: "on_project_open" | "on_github_event" | "on_schedule" | "manual";
+  schedule?: string; // cron-like or interval
+  steps: AutomationStep[];
+  active: boolean;
+  createdAt: number;
+}
+
+export interface Automation {
+  id: string;
+  name: string;
+  description: string;
+  workflowId: string;
+  triggeredAt: number;
+  status: "idle" | "running" | "completed" | "failed";
+  currentStep: string | null;
+  history: AutomationStep[];
+}
 
 /**
  * Background task scheduler. Persists tasks + run history to userData,
@@ -20,6 +56,7 @@ const CHECK_INTERVAL = 30_000;
 class SchedulerService extends EventEmitter {
   private tasks: ScheduledTask[] = [];
   private history: TaskRunHistory[] = [];
+  private automations: AutomationWorkflow[] = [];
   private timer: NodeJS.Timeout | null = null;
   private running = new Set<string>();
   private filePath = "";
@@ -166,7 +203,7 @@ class SchedulerService extends EventEmitter {
     const cwd = task.workspaceRoot && workspace?.root ? workspace.root : app.getPath("home");
     const ai = settingsManager.get().ai;
     const modelId = task.model || ai.defaultModel;
-    const endpoint = resolveEndpoint(modelId, ai);
+    const endpoint = resolveModelEndpoint(modelId, ai);
     const { enrichPrompt, addCodebaseContext } = await import("../handlers/agent");
     let prompt = await enrichPrompt(cwd, task.prompt);
     if (workspace) prompt = await addCodebaseContext(workspace, prompt);
@@ -235,10 +272,172 @@ class SchedulerService extends EventEmitter {
     if (!this.filePath) return;
     try {
       await mkdir(dirname(this.filePath), { recursive: true });
-      await writeFile(this.filePath, JSON.stringify({ tasks: this.tasks, history: this.history }, null, 2), "utf8");
+      await writeFile(this.filePath, JSON.stringify({ tasks: this.tasks, history: this.history, automations: this.automations }, null, 2), "utf8");
     } catch {
       /* disk failure — keep in-memory */
     }
+  }
+
+  async createAutomation(input: Omit<AutomationWorkflow, "id" | "createdAt" | "active">): Promise<AutomationWorkflow> {
+    const workflow: AutomationWorkflow = {
+      id: randomUUID(),
+      name: input.name,
+      description: input.description,
+      trigger: input.trigger,
+      schedule: input.schedule,
+      steps: input.steps,
+      active: true,
+      createdAt: Date.now(),
+    };
+    this.automations.push(workflow);
+    await this.persist();
+    return workflow;
+  }
+
+  async getAutomation(id: string): Promise<AutomationWorkflow | null> {
+    return this.automations.find((a) => a.id === id) ?? null;
+  }
+
+  async listAutomations(): Promise<AutomationWorkflow[]> {
+    return [...this.automations].sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async removeAutomation(id: string): Promise<boolean> {
+    const before = this.automations.length;
+    this.automations = this.automations.filter((a) => a.id !== id);
+    if (this.automations.length === before) return false;
+    await this.persist();
+    return true;
+  }
+
+  async triggerAutomation(automationId: string): Promise<Automation | null> {
+    const workflow = this.getAutomation(automationId);
+    if (!workflow) return null;
+
+    const automation: Automation = {
+      id: randomUUID(),
+      name: workflow.name,
+      description: workflow.description,
+      workflowId: workflow.id,
+      triggeredAt: Date.now(),
+      status: "running",
+      currentStep: workflow.steps[0]?.id ?? null,
+      history: [],
+    };
+
+    // Execute the workflow steps
+    await this.executeAutomationSteps(automation, workflow.steps);
+
+    automation.status = "completed";
+    return automation;
+  }
+
+  private async executeAutomationSteps(automation: Automation, steps: AutomationStep[]): Promise<void> {
+    for (const step of steps) {
+      automation.currentStep = step.id;
+      automation.history.push({ ...step, status: "running" });
+
+      try {
+        await this.executeAutomationStep(step);
+
+        automation.history[automation.history.length - 1].status = "completed";
+        automation.status = "running";
+
+        // If there's a 'then' branch, continue with that step
+        if (step.then) {
+          const nextStep = steps.find((s) => s.id === step.then);
+          if (nextStep) {
+            await this.executeAutomationSteps(automation, [nextStep]);
+          }
+        } else {
+          // Move to next step naturally
+          const nextIndex = steps.indexOf(step) + 1;
+          if (nextIndex < steps.length) {
+            await this.executeAutomationSteps(automation, [steps[nextIndex]]);
+          } else {
+            automation.status = "completed";
+          }
+        }
+      } catch (err) {
+        automation.history[automation.history.length - 1].status = "failed";
+        automation.history[automation.history.length - 1].error = err instanceof Error ? err.message : String(err);
+
+        // If there's an 'else' branch, follow that
+        if (step.else) {
+          const elseStep = steps.find((s) => s.id === step.else);
+          if (elseStep) {
+            await this.executeAutomationSteps(automation, [elseStep]);
+          }
+        } else {
+          automation.status = "failed";
+          return;
+        }
+      }
+    }
+  }
+
+  private async executeAutomationStep(step: AutomationStep): Promise<void> {
+    switch (step.type) {
+      case "tool": {
+        if (!step.prompt && !step.tool) throw new Error("Tool step requires a prompt or tool name");
+        // Execute as an agent tool
+        const { agentBridge } = await import("../handlers/agent");
+        await agentBridge.runBackgroundTask({
+          sessionId: randomUUID(),
+          prompt: step.prompt || `Execute: ${step.tool}`,
+          tools: undefined,
+          endpoint: undefined,
+          cwd: app.getPath("home"),
+          autoApprove: true,
+          silent: true,
+        });
+        break;
+      }
+      case "model": {
+        if (!step.prompt || !step.model) throw new Error("Model step requires a prompt and model");
+        // Execute with specified model
+        const { agentBridge } = await import("../handlers/agent");
+        await agentBridge.runBackgroundTask({
+          sessionId: randomUUID(),
+          prompt: step.prompt,
+          model: step.model,
+          endpoint: undefined,
+          cwd: app.getPath("home"),
+          autoApprove: true,
+          silent: true,
+        });
+        break;
+      }
+      case "script": {
+        if (!step.command) throw new Error("Script step requires a command");
+        const { execSync } = await import("node:child_process");
+        execSync(step.command, { encoding: "utf8", timeout: 30000 });
+        break;
+      }
+      case "conditional": {
+        if (!step.condition) throw new Error("Conditional step requires a condition");
+        // Evaluate condition and determine next step
+        const conditionMet = await this.evaluateCondition(step.condition);
+        if (conditionMet) {
+          if (step.then) {
+            const nextStep = steps.find((s) => s.id === step.then);
+            if (nextStep) await this.executeAutomationSteps(automation, [nextStep]);
+          }
+        } else if (step.else) {
+          const elseStep = steps.find((s) => s.id === step.else);
+          if (elseStep) await this.executeAutomationSteps(automation, [elseStep]);
+        }
+        return;
+      }
+      default:
+        break;
+    }
+  }
+
+  private async evaluateCondition(condition: string): Promise<boolean> {
+    // Simple condition evaluation - check if certain state exists
+    // In a full implementation, this would evaluate complex conditions
+    return condition.toLowerCase().includes("true") || condition.toLowerCase().includes("yes");
   }
 }
 

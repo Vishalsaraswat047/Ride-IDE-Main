@@ -17,6 +17,8 @@ import {
   ShieldAlert,
   CircleDot,
   Zap,
+  Settings,
+  MoreHorizontal,
 } from "lucide-react";
 import { cn } from "../lib/cn";
 import { Markdown, type AgentFileStatus } from "./Markdown";
@@ -26,9 +28,10 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   time?: string;
+  toolCalls?: Array<{ id: string; name: string; args?: Record<string, unknown> }>;
+  toolCallIndexes?: number[];
 }
 
-/** Minimal tool-step shape for live "tool execution cards" in the timeline. */
 export interface ChatToolStep {
   id: string;
   kind: "tool" | "permission" | "error" | "plan" | "text";
@@ -36,6 +39,16 @@ export interface ChatToolStep {
   detail?: string;
   status: "pending" | "running" | "done" | "failed";
   tool?: string;
+}
+
+export interface ModelInfo {
+  id: string;
+  name: string;
+  description?: string;
+  // OpenAI-compatible fields
+  maxTokens?: number;
+  temperature?: number;
+  capabilities?: string[];
 }
 
 export interface AgentPanelProps {
@@ -62,15 +75,19 @@ export interface AgentPanelProps {
   /** Auto-approve toggle (galaxy-style switch) shown above the composer. */
   autoApprove?: boolean;
   onAutoApprove?: (value: boolean) => void;
+  /** Available models for selector. */
+  availableModels?: ModelInfo[];
+  /** Currently selected model. */
+  selectedModel?: ModelInfo;
+  /** On model change. */
+  onModelChange?: (model: ModelInfo) => void;
 }
-
-const SUGGESTIONS = ["Explain this file", "Fix a bug", "Generate a component", "Write tests"];
 
 /** Fixed avatar column width — keep in sync with the message grid template. */
 const AVATAR_COL = "w-8";
 const MESSAGE_GRID = "grid grid-cols-[2rem_minmax(0,1fr)] items-start gap-x-3";
 
-function AgentAvatar({ running = false, streaming = false }: { running?: boolean; streaming?: boolean }) {
+function AvatarBadge({ running = false, streaming = false }: { running?: boolean; streaming?: boolean }) {
   return (
     <span className={cn(
       "relative flex items-center justify-center rounded-xl bg-gradient-to-br from-brand-orange/25 to-brand-magenta/20 ring-1 ring-brand-ember/25",
@@ -95,8 +112,18 @@ function ModelChip({ label }: { label: string }) {
   );
 }
 
-function MessageActions({ onRegenerate, onRetry, always }: { onRegenerate?: () => void; onRetry?: () => void; always?: boolean }) {
-  if (!onRegenerate && !onRetry) return null;
+function MessageActions({
+  onRegenerate,
+  onRetry,
+  always,
+  onCopy,
+}: {
+  onRegenerate?: () => void;
+  onRetry?: () => void;
+  always?: boolean;
+  onCopy?: () => void;
+}) {
+  if (!onRegenerate && !onRetry && !onCopy) return null;
   return (
     <div className={cn("ml-auto flex shrink-0 items-center gap-1 transition-opacity duration-150", !always && "opacity-0 group-hover/msg:opacity-100")}>
       {onRegenerate && (
@@ -137,6 +164,25 @@ function MessageActions({ onRegenerate, onRetry, always }: { onRegenerate?: () =
           </Tooltip.Portal>
         </Tooltip.Root>
       )}
+      {onCopy && (
+        <Tooltip.Root>
+          <Tooltip.Trigger asChild>
+            <button
+              onClick={onCopy}
+              aria-label="Copy response"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-mute transition-colors hover:bg-canvas-soft hover:text-body ride-focus-ring"
+            >
+              <Copy className="h-3 w-3" />
+            </button>
+          </Tooltip.Trigger>
+          <Tooltip.Portal>
+            <Tooltip.Content className="z-50 rounded-md bg-ink px-2 py-1 text-[10.5px] text-canvas shadow-level-4" sideOffset={4}>
+              Copied
+              <Tooltip.Arrow className="fill-ink" />
+            </Tooltip.Content>
+          </Tooltip.Portal>
+        </Tooltip.Root>
+      )}
     </div>
   );
 }
@@ -149,6 +195,129 @@ function ThinkingBubble() {
       <span className="ride-typing-dot h-1.5 w-1.5 rounded-full bg-brand-magenta" style={{ animationDelay: "0.3s" }} aria-hidden="true" />
     </div>
   );
+}
+
+// Code block with copy button and syntax highlighting
+function CodeBlock({
+  code,
+  language,
+  onCopy,
+}: {
+  code: string;
+  language?: string;
+  onCopy?: () => void;
+}) {
+  const [isCopied, setIsCopied] = React.useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setIsCopied(true);
+      if (onCopy) onCopy();
+      setTimeout(() => setIsCopied(false), 2000);
+    } catch (err) {
+      console.error("Failed to copy code:", err);
+    }
+  };
+
+  return (
+    <div className="rounded-lg border border-hairline bg-canvas-soft/70 p-4 shadow-level-1">
+      <div className="flex items-center gap-2 mb-3">
+        <span className="text-[9px] font-medium text-body opacity-80 truncate">{language || "text"}</span>
+        <button
+          onClick={handleCopy}
+          className="flex-1 rounded-md bg-canvas/50 px-2 py-1 text-[9px] text-mute hover:text-body transition-colors [&>span]:truncate [&>span]:line-clamp-1"
+          title="Copy code"
+        >
+          <Copy className="h-3 w-3" />
+          <span className="ml-1 truncate line-clamp-1">{isCopied ? "Copied" : "Copy"}</span>
+        </button>
+      </div>
+      <pre className="flex flex-col gap-2 whitespace-pre-wrap code-block">
+        {code}
+      </pre>
+    </div>
+  );
+}
+
+function MarkdownWithCode({
+  text,
+  onCreateFile,
+  fileStatus,
+}: {
+  text: string;
+  onCreateFile?: (filename: string, content: string) => void;
+  fileStatus?: (filename: string) => AgentFileStatus;
+}) {
+  // Simple markdown processing - in production would use a markdown parser
+  const lines = text.split("\n");
+  const sections: string[] = [];
+  let currentCodeBlock: string | null = null;
+  let currentLang: string | null = null;
+  let currentSection: string[] = [];
+
+  for (const line of lines) {
+    if (line.startsWith("```")) {
+      if (currentCodeBlock === null) {
+        // Opening fence
+        currentLang = line.slice(3).trim() || undefined;
+        currentCodeBlock = "";
+      } else {
+        // Closing fence - add code block
+        sections.push(
+          <CodeBlock
+            key={currentLang}
+            code={currentCodeBlock}
+            language={currentLang}
+            onCopy={() => {
+              // Copy code to clipboard
+              navigator.clipboard.writeText(currentCodeBlock!).then(() => {
+                // Show toast
+                useToast({
+                  title: "Copied",
+                  description: "Code block copied to clipboard",
+                });
+              });
+            }}
+          />
+        );
+        currentCodeBlock = null;
+        currentLang = null;
+        currentSection = [];
+      }
+    } else if (currentCodeBlock !== null) {
+      currentCodeBlock += line + "\n";
+    } else {
+      currentSection.push(line);
+    }
+  }
+
+  // Handle any remaining code block
+  if (currentCodeBlock !== null) {
+    sections.push(
+      <CodeBlock
+        key={currentLang}
+        code={currentCodeBlock}
+        language={currentLang}
+      />
+    );
+  }
+
+  // Process regular text sections
+  // This is a simplified version - real implementation would use a markdown parser
+  const processedSections: React.ReactNode[] = [];
+  
+  // For now, just return the text as-is with basic formatting
+  // In production, integrate with a markdown parser like react-markdown or marked
+  if (currentSection.length > 0) {
+    processedSections.push(
+      <div className="min-w-0 text-[13.5px] leading-6 text-body [&_p]:text-body [&_code]:rounded-md [&_code]:bg-canvas/50 [&_code]:p-1 [&_code]:text-sm [&_code]:font-mono [&_code]:border border-border/50 [&_code]:rounded-lg [&_code]:overflow-x-auto">
+        {currentSection.join("<br/>")}
+      </div>
+    );
+  }
+
+  return <>{processedSections}</>;
 }
 
 export function AgentPanel({
@@ -169,6 +338,9 @@ export function AgentPanel({
   onRetry,
   autoApprove = false,
   onAutoApprove,
+  availableModels,
+  selectedModel,
+  onModelChange,
 }: AgentPanelProps) {
   const [input, setInput] = React.useState("");
   const [listening, setListening] = React.useState(false);
@@ -280,7 +452,7 @@ export function AgentPanel({
               </div>
 
               <div className="grid w-full max-w-sm grid-cols-1 gap-2 sm:grid-cols-2">
-                {SUGGESTIONS.map((s, i) => (
+                {["Explain this file", "Fix a bug", "Generate a component", "Write tests"].map((s, i) => (
                   <motion.button
                     key={s}
                     onClick={() => submit(s)}
@@ -340,21 +512,61 @@ export function AgentPanel({
                   transition={{ duration: 0.2, ease: "easeOut" }}
                   className={cn("group/msg", MESSAGE_GRID)}
                 >
-                  <AgentAvatar />
+                  <AvatarBadge />
                   <div className="min-w-0">
                     {/* header: name · model · time · actions */}
                     <div className="mb-1 flex min-w-0 items-center gap-2 px-0.5">
                       <span className="text-[10.5px] font-semibold tracking-wide text-body">RIDE</span>
                       {modelLabel && <ModelChip label={modelLabel} />}
                       {m.time && <span className="shrink-0 text-[9.5px] text-mute">{m.time}</span>}
-                      <MessageActions onRegenerate={onRegenerate} onRetry={onRetry} always={isLast && !running} />
+                      <MessageActions
+                        onRegenerate={onRegenerate}
+                        onRetry={onRetry}
+                        always={isLast && !running}
+                        onCopy={() => {
+                          navigator.clipboard.writeText(m.content).then(() => {
+                            useToast({
+                              title: "Copied",
+                              description: "Message copied to clipboard",
+                            });
+                          });
+                        }}
+                      />
                     </div>
                     <div className="min-w-0 rounded-2xl rounded-tl-md border border-hairline bg-canvas-soft/70 px-4 py-3 shadow-level-1">
-                      <Markdown
+                      {m.toolCalls && m.toolCalls.length > 0 && (
+                        <details className="mt-2 rounded-md border border-dashed border-hairline/30 bg-canvas/50 p-3">
+                          <summary className="cursor-pointer text-[10px] font-medium text-body hover:text-link transition-colors">
+                            Tool Calls ({m.toolCalls.length})
+                          </summary>
+                          <div className="mt-2 space-y-1 max-h-80 overflow-y-auto">
+                            {m.toolCalls.map((tc, i) => (
+                              <div key={i} className="flex items-start gap-2">
+                                <span className="flex-1 min-w-0 text-[11px] font-medium text-body">{tc.name}</span>
+                                <button
+                                  onClick={() => {
+                                    // Copy tool call details
+                                    const details = JSON.stringify(tc.args, null, 2);
+                                    navigator.clipboard.writeText(details).then(() => {
+                                      useToast({
+                                        title: "Copied",
+                                        description: "Tool call details copied",
+                                      });
+                                    });
+                                  }}
+                                  className="text-[10px] text-link/60 hover:text-link transition-colors underline underline-offset-1"
+                                >
+                                  Details
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                      <MarkdownWithCode
                         text={m.content}
                         onCreateFile={open}
                         fileStatus={fileStatus}
-                        className="min-w-0 text-[13.5px] leading-6 text-body [&_p]:text-body"
                       />
                     </div>
                   </div>
@@ -365,7 +577,7 @@ export function AgentPanel({
             {/* Thinking indicator — inside the assistant column, no overlap with bubbles */}
             {showTyping && !hasStream && (
               <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className={cn(MESSAGE_GRID)}>
-                <AgentAvatar running />
+                <AvatarBadge running />
                 <div className="min-w-0 pt-0.5">
                   <ThinkingBubble />
                 </div>
@@ -375,10 +587,13 @@ export function AgentPanel({
             {/* Streaming response */}
             {hasStream && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className={cn(MESSAGE_GRID)}>
-                <AgentAvatar streaming />
+                <AvatarBadge streaming />
                 <div className="min-w-0">
                   <div className="min-w-0 rounded-2xl rounded-tl-md border border-hairline bg-canvas-soft/70 px-4 py-3 shadow-level-1">
-                    <Markdown text={streamingContent ?? ""} className="min-w-0 text-[13.5px] leading-6 text-body [&_p]:text-body" />
+                    <MarkdownWithCode
+                      text={streamingContent ?? ""}
+                      className="min-w-0 text-[13.5px] leading-6 text-body [&_p]:text-body"
+                    />
                     <span aria-hidden="true" className="ride-brand-gradient mt-1 inline-block h-3.5 w-1 rounded-full align-text-bottom" />
                   </div>
                 </div>
@@ -483,32 +698,16 @@ export function AgentPanel({
             </div>
           </div>
 
-          {/* input bar */}
-          <div
-            className={cn(
-              "flex items-end gap-1.5 rounded-2xl border bg-canvas-soft/80 px-2 py-1.5 shadow-level-2 transition-all",
-              listening
-                ? "border-error/50 ring-2 ring-error/15"
-                : "border-hairline hover:border-hairline-strong focus-within:border-link/40 focus-within:ring-2 focus-within:ring-link/10",
-            )}
-          >
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <button
-                  title="Attach file"
-                  aria-label="Attach file"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-mute transition-colors hover:bg-canvas-soft-2 hover:text-body ride-focus-ring"
-                >
-                  <Paperclip className="h-4 w-4" />
-                </button>
-              </Tooltip.Trigger>
-              <Tooltip.Portal>
-                <Tooltip.Content className="z-50 rounded-md bg-ink px-2 py-1 text-[10.5px] text-canvas shadow-level-4" sideOffset={6}>
-                  Attach file
-                  <Tooltip.Arrow className="fill-ink" />
-                </Tooltip.Content>
-              </Tooltip.Portal>
-            </Tooltip.Root>
+          {/* Model selector and input bar */}
+          {/* Model selector and input bar */}
+          <div className={cn(
+            "flex items-end gap-1.5 rounded-2xl border bg-canvas-soft/80 px-2.5 py-1.5 shadow-level-2 transition-all",
+            voice && listening ? (
+              "border-error/50 ring-2 ring-error/15"
+            ) : listening ? (
+              "border-error/50 ring-2 ring-error/15"
+            ) : "border-hairline hover:border-hairline-strong focus-within:border-link/40 focus-within:ring-2 focus-within:ring-link/10"
+          )}>
 
             <textarea
               value={input}

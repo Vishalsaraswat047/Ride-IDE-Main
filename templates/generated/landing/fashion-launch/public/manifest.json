@@ -1,0 +1,16 @@
+{
+  "name": "Fashion Brand Launch",
+  "short_name": "Fashion Brand Launch",
+  "description": "Showcasing style and seasonal collections",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "bg-gray-50",
+  "theme_color": "from-indigo-500 to-violet-600",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "64x64",
+      "type": "image/svg+xml"
+    }
+  ]
+}

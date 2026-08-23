@@ -1,5 +1,6 @@
 import { useState, useEffect, type CSSProperties } from "react";
 import { TopBar } from "./TopBar";
+import { MenuBar } from "../components/MenuBar";
 import { ActivityBar } from "./ActivityBar";
 import { SideBar } from "./SideBar";
 import { MainWorkspace } from "../workspace/MainWorkspace";
@@ -10,6 +11,7 @@ import { ShipDeployModal } from "../components/ShipDeployModal";
 import { DeploymentCenter } from "../components/DeploymentCenter";
 import { workspace } from "../lib/hooks";
 import { useSettings, useDeps } from "../lib/hooks";
+import { getMenus, type MenuContext, registerMenuCommands } from "../lib/menuRegistry";
 
 type ProjectState =
   | "no-project"
@@ -46,18 +48,20 @@ function useProjectState(): { state: ProjectState; setState: (s: ProjectState) =
 interface IDELayoutProps {
   onOpenSettings?: () => void;
   onOpenAccount?: () => void;
+  setSettingsOpen?: (open: boolean) => void;
+  setSettingsSection?: (section: string | null) => void;
   onDeploy?: () => void;
   onDashboard?: () => void;
 }
 
-export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
+export function IDELayout({ onOpenSettings, onOpenAccount, setSettingsOpen, setSettingsSection }: IDELayoutProps) {
   const { settings, update } = useSettings();
   const deps = useDeps();
   const { state: projectState, setState: setProjectState } = useProjectState();
   const [viewportWidth, setViewportWidth] = useState(0);
   const [sidebarWidth, setSidebarWidth] = useState(240);
   const [rightPanelWidth, setRightPanelWidth] = useState(384);
-  const [bottomPanelHeight, setBottomPanelHeight] = useState(224);
+  const [bottomPanelHeight, setBottomPanelHeight] = useState(280);
   const [activeActivity, setActiveActivity] = useState<string>("explorer");
   const [rightView, setRightView] = useState<"agent" | "preview" | "dashboard" | "deploy">("agent");
   const [bottomView, setBottomView] = useState<"terminal" | "output" | "problems" | "debug" | "logs">("terminal");
@@ -68,9 +72,31 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
   const isSmallScreen = viewportWidth < 1440;
   const isMediumScreen = viewportWidth >= 1440 && viewportWidth < 1600;
 
+  useEffect(() => {
+    const ctx: MenuContext = {
+      openSettings: (section?: string) => {
+        setSettingsSection?.(section ?? null);
+        setSettingsOpen?.(true);
+      },
+      openCommandPalette: () => {
+        setSettingsOpen?.(true);
+        setSettingsSection?.("commandpalette");
+      },
+      openQuickOpen: () => {
+        setSettingsOpen?.(true);
+        setSettingsSection?.("quickopen");
+      },
+      notify: (text: string) => {
+        // Use the existing notification mechanism or console log
+        console.log(text);
+      },
+    };
+    registerMenuCommands(ctx);
+  }, []);
+
   const responsiveSidebarWidth = isSmallScreen ? Math.min(240, Math.max(180, sidebarWidth)) : sidebarWidth;
   const responsiveRightPanelWidth = isSmallScreen ? Math.min(384, Math.max(320, rightPanelWidth)) : rightPanelWidth;
-  const responsiveBottomPanelHeight = isSmallScreen ? Math.min(224, Math.max(160, bottomPanelHeight)) : bottomPanelHeight;
+  const responsiveBottomPanelHeight = isSmallScreen ? Math.min(280, Math.max(120, bottomPanelHeight)) : bottomPanelHeight;
 
   const persistLayout = (patch: Partial<{ sidebarWidth: number; rightPanelWidth: number; bottomPanelHeight: number }>) => {
     if (!settings) return;
@@ -81,7 +107,7 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
     if (!settings) return;
     setSidebarWidth(settings.workbench.layout.sidebarWidth ?? 240);
     setRightPanelWidth(settings.workbench.layout.rightPanelWidth ?? 384);
-    setBottomPanelHeight(settings.workbench.layout.bottomPanelHeight ?? 224);
+    setBottomPanelHeight(settings.workbench.layout.bottomPanelHeight ?? 280);
   }, [settings]);
 
   useEffect(() => {
@@ -91,9 +117,15 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
     const onOpenMarketplace = () => setMarketplaceOpen(true);
     const onOpenDashboard = () => void window.ride.dashboard.open();
     const onOpenAgent = () => setRightView("agent");
-    const onOpenPreview = () => setRightView("preview");
+    const onOpenPreview = () => {
+      setRightView("agent");
+      window.dispatchEvent(new CustomEvent("ride:layout-mode:external", { detail: { mode: "preview" } }));
+    };
     const onOpenTerminal = () => setBottomView("terminal");
     const onOpenExtensions = () => setActiveActivity("extensions");
+    const onActivity = (e: CustomEvent<{ id: string }>) => setActiveActivity(e.detail.id);
+    const onBottomView = (e: CustomEvent<{ id: "terminal" | "output" | "problems" | "debug" | "logs" }>) => setBottomView(e.detail.id);
+    const onLayoutMode = (e: CustomEvent<{ mode: "code" | "preview" | "split" }>) => { window.dispatchEvent(new CustomEvent("ride:layout-mode:external", { detail: e.detail })); };
     const onOpenShip = (e: CustomEvent<{ projectRoot: string; projectName: string }>) => {
       setShipProject({ root: e.detail.projectRoot, name: e.detail.projectName });
       setShipModalOpen(true);
@@ -107,6 +139,9 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
     window.addEventListener("ride:open-preview", onOpenPreview);
     window.addEventListener("ride:open-terminal", onOpenTerminal);
     window.addEventListener("ride:open-extensions", onOpenExtensions);
+    window.addEventListener("ride:activity", onActivity as EventListener);
+    window.addEventListener("ride:bottom-view", onBottomView as EventListener);
+    window.addEventListener("ride:layout-mode", onLayoutMode as EventListener);
     window.addEventListener("ride:open-ship", onOpenShip as EventListener);
     window.addEventListener("ride:open-deployment-center", onOpenDeploymentCenter as EventListener);
     return () => {
@@ -117,6 +152,9 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
       window.removeEventListener("ride:open-preview", onOpenPreview);
       window.removeEventListener("ride:open-terminal", onOpenTerminal);
       window.removeEventListener("ride:open-extensions", onOpenExtensions);
+      window.removeEventListener("ride:activity", onActivity as EventListener);
+      window.removeEventListener("ride:bottom-view", onBottomView as EventListener);
+      window.removeEventListener("ride:layout-mode", onLayoutMode as EventListener);
       window.removeEventListener("ride:open-ship", onOpenShip as EventListener);
       window.removeEventListener("ride:open-deployment-center", onOpenDeploymentCenter as EventListener);
     };
@@ -135,7 +173,7 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
   };
 
   const handleBottomPanelResize = (height: number) => {
-    const clamped = Math.max(isSmallScreen ? 160 : 180, Math.min(height, 640));
+    const clamped = Math.max(120, Math.min(height, Math.round(window.innerHeight * 0.6)));
     setBottomPanelHeight(clamped);
     persistLayout({ bottomPanelHeight: clamped });
   };
@@ -168,9 +206,13 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
         onMarketplace={() => setMarketplaceOpen(true)}
         onDashboard={() => void window.ride.dashboard.open()}
         onSettings={onOpenSettings ?? (() => {})}
+        setSettingsOpen={setSettingsOpen}
+        setSettingsSection={setSettingsSection}
         onAccount={onOpenAccount ?? (() => {})}
         onLayout={() => setRightView(rightView === "agent" ? "preview" : "agent")}
       />
+
+      <MenuBar />
 
       <div className="ride-body">
         <ActivityBar
@@ -241,7 +283,7 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
         />
 
         {rightView === "deploy" && projectState !== "no-project" && (
-          <div className="absolute right-0 top-0 bottom-0 w-[384px] bg-canvas border-l border-hairline z-10">
+          <div className="ride-deploy-overlay">
             <DeploymentCenter
               projectRoot={workspace.state.root ?? ""}
               projectName={workspace.state.name ?? "RIDE"}
@@ -249,31 +291,7 @@ export function IDELayout({ onOpenSettings, onOpenAccount }: IDELayoutProps) {
           </div>
         )}
 
-        <div
-          className="ride-resize-handle ride-resize-handle--horizontal"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            const startY = e.clientY;
-            const startHeight = bottomPanelHeight;
-            const onMove = (ev: PointerEvent) => {
-              handleBottomPanelResize(startHeight - (ev.clientY - startY));
-            };
-            const onUp = () => {
-              window.removeEventListener("pointermove", onMove);
-              window.removeEventListener("pointerup", onUp);
-            };
-            window.addEventListener("pointermove", onMove);
-            window.addEventListener("pointerup", onUp);
-          }}
-          title="Drag to resize bottom panel"
-        />
 
-        <BottomPanel
-          view={bottomView}
-          onViewChange={setBottomView}
-          height={bottomPanelHeight}
-          onResize={handleBottomPanelResize}
-        />
       </div>
 
       {marketplaceOpen && <MarketplacePage onClose={() => setMarketplaceOpen(false)} />}

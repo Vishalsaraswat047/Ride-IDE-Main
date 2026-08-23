@@ -2,6 +2,8 @@ packages:
   - apps/*
   - packages/*
 
+link-workspace-packages: deep
+
 onlyBuiltDependencies:
   - electron
   - node-pty
@@ -9,7 +11,9 @@ onlyBuiltDependencies:
   - electron-winstaller
   - tree-sitter-wasms
 allowBuilds:
+  better-sqlite3: true
   electron: true
   electron-winstaller: true
   esbuild: true
   node-pty: true
+  sqlite3: true

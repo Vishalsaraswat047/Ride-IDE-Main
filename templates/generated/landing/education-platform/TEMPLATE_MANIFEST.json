@@ -1,0 +1,19 @@
+{
+  "id": "education-platform",
+  "name": "Education Platform",
+  "description": "Learning management system for modern education",
+  "version": "0.1.0",
+  "categories": [
+    "landing"
+  ],
+  "sections": [
+    "hero",
+    "features"
+  ],
+  "components": [
+    "Button",
+    "Card"
+  ],
+  "framework": "react",
+  "tailwindVersion": "4"
+}

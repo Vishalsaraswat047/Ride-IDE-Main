@@ -1,0 +1,19 @@
+{
+  "id": "enterprise-software",
+  "name": "Enterprise Software",
+  "description": "Scalable business solutions for organizations",
+  "version": "0.1.0",
+  "categories": [
+    "landing"
+  ],
+  "sections": [
+    "hero",
+    "features"
+  ],
+  "components": [
+    "Button",
+    "Card"
+  ],
+  "framework": "react",
+  "tailwindVersion": "4"
+}

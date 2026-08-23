@@ -109,7 +109,8 @@ export function PreviewPane() {
   };
 
   const viewLogs = () => {
-    // Switch to console tab
+    const list = document.querySelector<HTMLButtonElement>('[role="tab"][data-state][data-value="console"]');
+    if (list) list.click();
   };
 
   const stateDot =
@@ -187,15 +188,38 @@ export function PreviewPane() {
                 <AlertTriangle className="h-4 w-4 text-error mt-0.5" />
                 <div className="flex-1 min-w-0">
                   <div className="text-sm font-medium text-error">Preview failed</div>
-                  <div className="mt-0.5 text-[11px] text-body font-mono">{errorDetail.message}</div>
-                  {errorDetail.command && (
-                    <div className="mt-1 flex items-center gap-2 text-[10px] text-mute">
-                      <span className="rounded-sm bg-canvas px-1.5 py-0.5 font-mono">Command: {errorDetail.command}</span>
-                      {errorDetail.exitCode !== undefined && (
-                        <span className="rounded-sm bg-canvas px-1.5 py-0.5 font-mono">Exit code: {errorDetail.exitCode}</span>
-                      )}
+                  <dl className="mt-1.5 space-y-1 text-[11px]">
+                    <div className="flex gap-2">
+                      <dt className="shrink-0 font-semibold text-mute">Reason:</dt>
+                      <dd className="min-w-0 break-words text-body">{errorDetail.message}</dd>
                     </div>
-                  )}
+                    {status.command && (
+                      <div className="flex gap-2">
+                        <dt className="shrink-0 font-semibold text-mute">Command:</dt>
+                        <dd className="min-w-0 break-all font-mono text-body">{status.command}</dd>
+                      </div>
+                    )}
+                    {status.url && (
+                      <div className="flex gap-2">
+                        <dt className="shrink-0 font-semibold text-mute">Port:</dt>
+                        <dd className="min-w-0 break-all font-mono text-body">{status.url}</dd>
+                      </div>
+                    )}
+                    {errorDetail.exitCode !== undefined && (
+                      <div className="flex gap-2">
+                        <dt className="shrink-0 font-semibold text-mute">Exit code:</dt>
+                        <dd className="font-mono text-body">{errorDetail.exitCode}</dd>
+                      </div>
+                    )}
+                    {errorDetail.logs && errorDetail.logs.length > 0 && (
+                      <div className="flex gap-2">
+                        <dt className="shrink-0 font-semibold text-mute">Error:</dt>
+                        <dd className="min-w-0 break-words font-mono text-error/80">
+                          {errorDetail.logs.slice(-2).join("\n").slice(0, 500)}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -203,20 +227,20 @@ export function PreviewPane() {
                   onClick={restart}
                   className="flex h-7 items-center gap-1.5 rounded-sm border border-hairline bg-canvas px-3 text-[11px] font-medium text-body transition-colors hover:bg-canvas-soft ride-focus-ring"
                 >
-                  <RotateCcw className="h-3 w-3" /> Retry
+                  <RotateCcw className="h-3 w-3" /> Restart Preview
                 </button>
                 <button
-                  onClick={() => {}}
+                  onClick={() => void window.dispatchEvent(new CustomEvent("ride:open-terminal"))}
                   className="flex h-7 items-center gap-1.5 rounded-sm border border-hairline bg-canvas px-3 text-[11px] font-medium text-body transition-colors hover:bg-canvas-soft ride-focus-ring"
                 >
-                  <Terminal className="h-3 w-3" /> View Logs
+                  <Terminal className="h-3 w-3" /> Open Terminal
                 </button>
                 <button
                   onClick={() => void askAgent()}
                   disabled={sentToAgent}
                   className="flex h-7 items-center gap-1.5 rounded-sm bg-violet px-3 text-[11px] font-medium text-white transition-opacity hover:opacity-85 disabled:opacity-60 ride-focus-ring"
                 >
-                  <MessageSquare className="h-3 w-3" /> {sentToAgent ? "Sent" : "Ask RIDE to Fix"}
+                  <MessageSquare className="h-3 w-3" /> {sentToAgent ? "Fix Sent" : "Fix with RIDE"}
                 </button>
               </div>
             </div>

@@ -31,11 +31,14 @@ export function MainWorkspace({ projectState, setProjectState, onAgentBuild }: M
       }
     };
     const onOpenTemplates = () => { setLaunch("templates"); setTemplatesOpen(true); };
+    const onLayoutMode = (e: CustomEvent<{ mode: "code" | "preview" | "split" }>) => setViewMode(e.detail.mode);
     window.addEventListener("keydown", handleKey);
     window.addEventListener("ride:open-templates", onOpenTemplates);
+    window.addEventListener("ride:layout-mode:external", onLayoutMode as EventListener);
     return () => {
       window.removeEventListener("keydown", handleKey);
       window.removeEventListener("ride:open-templates", onOpenTemplates);
+      window.removeEventListener("ride:layout-mode:external", onLayoutMode as EventListener);
     };
   }, []);
 

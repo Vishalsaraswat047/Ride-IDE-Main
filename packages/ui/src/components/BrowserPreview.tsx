@@ -74,6 +74,8 @@ export function BrowserPreview({
             title="Live preview"
             className="h-full w-full border-0 bg-white"
             allow="clipboard-read; clipboard-write"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+            referrerPolicy="no-referrer"
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-mute">

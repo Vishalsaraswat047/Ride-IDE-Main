@@ -1,0 +1,16 @@
+{
+  "name": "Mobile App Launch",
+  "short_name": "Mobile App Launch",
+  "description": "Introducing a revolutionary mobile experience",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "bg-gray-50",
+  "theme_color": "from-indigo-500 to-violet-600",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "64x64",
+      "type": "image/svg+xml"
+    }
+  ]
+}

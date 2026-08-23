@@ -1,0 +1,1 @@
+export interface StarterConfig { title: string; description: string; ctaText?: string; }

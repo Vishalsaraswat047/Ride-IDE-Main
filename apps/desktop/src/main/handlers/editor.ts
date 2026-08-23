@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
 import { dialog, ipcMain } from "electron";
 import { IpcChannel, type InlineCompletionRequest, type InlineCompletionResult } from "@ride/contracts";
-import { resolveEndpoint } from "@ride/model-router";
+import { resolveModelEndpoint } from "@ride/model-router";
 import type { WorkspaceManager } from "../services/workspace";
 import { settingsManager } from "../services/settings";
 
@@ -54,8 +54,8 @@ export function registerEditorHandlers(workspace: WorkspaceManager): void {
 
       // Fast path: Featherless Qwen when a key exists, otherwise the bundled NVIDIA Nemotron endpoint.
       const useFast = ai.featherlessApiKey
-        ? resolveEndpoint("huihui-ai/Qwen2.5-Coder-7B-Instruct-abliterated", ai)
-        : resolveEndpoint("nvidia/nemotron-3-super-120b-a12b", ai);
+        ? resolveModelEndpoint("huihui-ai/Qwen2.5-Coder-7B-Instruct-abliterated", ai)
+        : resolveModelEndpoint("nvidia/nemotron-3-super-120b-a12b", ai);
       if (!useFast) return { text: null, ms: Date.now() - started };
 
       const lines = req.content.split("\n");

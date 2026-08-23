@@ -367,6 +367,16 @@ void (() => {
     created_at INTEGER NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS project_world_models (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    project_root TEXT NOT NULL UNIQUE,
+    model_json TEXT NOT NULL,   -- JSON serialized ProjectWorldModel
+    last_analyzed INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
   -- Team-wide shared AI context (decisions, conventions, architecture notes).
   CREATE TABLE IF NOT EXISTS team_ai_context (
     id TEXT PRIMARY KEY,
@@ -407,11 +417,28 @@ void (() => {
   CREATE TABLE IF NOT EXISTS admin_sessions (
     token TEXT PRIMARY KEY,
     admin_id TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    expires_at INTEGER NOT NULL,
+    device_id TEXT NOT NULL,
+    device_name TEXT NOT NULL,
     ip TEXT DEFAULT '',
     user_agent TEXT DEFAULT '',
+    created_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
     revoked INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS devices (
+    device_id TEXT PRIMARY KEY,
+    admin_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    first_seen_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    trusted INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS webhook_idempotency (
+    key TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS feedback (
@@ -438,6 +465,17 @@ void (() => {
     status TEXT NOT NULL DEFAULT 'draft',       -- draft | released | rolled_back
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS signed_entitlements (
+    user_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    key_id TEXT NOT NULL DEFAULT 'default',
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, product_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_signed_entitlements_user ON signed_entitlements(user_id);
 
   CREATE TABLE IF NOT EXISTS update_stats (
     id TEXT PRIMARY KEY,

@@ -1,8 +1,8 @@
 {
   "name": "ride",
-  "version": "0.1.3",
+  "version": "0.3.0",
   "private": true,
-  "description": "RIDE — AI-native desktop IDE with opencode backend",
+  "description": "RIDE — AI-native desktop IDE with Frodge & Ryzen models",
   "type": "module",
   "scripts": {
     "dev": "pnpm --filter @ride/desktop dev",
@@ -11,6 +11,10 @@
     "test": "turbo run test",
     "lint": "turbo run lint",
     "pack": "pnpm --filter @ride/desktop pack",
+    "install:models": "node scripts/install.mjs",
+    "install:models:frodge": "node scripts/install.mjs --frodge-model=frodge-latest",
+    "install:models:ryzen": "node scripts/install.mjs --ryzen-model=ryzen-latest",
+    "install:all": "node scripts/install.mjs --frodge-model=frodge-latest --ryzen-model=ryzen-latest",
     "audit:check": "node scripts/audit/runner.mjs",
     "version:patch": "node scripts/bump-version.js patch",
     "version:minor": "node scripts/bump-version.js minor",
@@ -26,7 +30,7 @@
   },
   "devDependencies": {
     "turbo": "^2.5.0",
-    "typescript": "^5.9.0"
+    "typescript": "^5.8.3"
   },
   "packageManager": "pnpm@11.21.0",
   "engines": {

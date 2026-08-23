@@ -1,0 +1,40 @@
+{
+  "name": "NeuraFlow - AI Startup Launch",
+  "short_name": "NeuraFlow",
+  "description": "The AI-Native Platform for Building Autonomous Workflows. Deploy intelligent agents that think, act, and scale.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0a0a0f",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["business", "productivity", "developer"],
+  "shortcuts": [
+    {
+      "name": "Get Started",
+      "short_name": "Get Started",
+      "description": "Start your free trial",
+      "url": "/#pricing",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Documentation",
+      "short_name": "Docs",
+      "description": "View documentation",
+      "url": "/docs",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

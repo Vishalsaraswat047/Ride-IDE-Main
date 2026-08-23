@@ -34,6 +34,8 @@ import {
 import { runDeployment, rollbackDeployment, localHosting } from "./deploy/index.js";
 import { getGateway, captureOrder, audit, handleWebhook, type MockGatewayLike } from "./gateway/index.js";
 import { hostingerService } from "./hostinger.js";
+import { validateAdminSession, revokeAllSessionsForAdmin, hasPermission, requireAdminPermission } from "./authz.js";
+import { validateSession, createSession, revokeAllSessionsForAdmin as revokeAllUserSessions } from "./session.js";
 
 interface AuthUser extends Row {
   id: string;
@@ -46,6 +48,7 @@ declare module "fastify" {
   interface FastifyRequest {
     user?: AuthUser;
     auth?: Claims;
+    adminSession?: { adminId: string; deviceId: string; role: string };
   }
 }
 
@@ -66,11 +69,24 @@ export async function buildApp(): Promise<FastifyInstance> {
   app.addHook("onRequest", async (req) => {
     const auth = req.headers.authorization;
     if (auth?.startsWith("Bearer ")) {
-      const claims = verifyToken(auth.slice(7));
+      const token = auth.slice(7);
+      
+      // First try JWT token (user auth)
+      const claims = verifyToken(token);
       if (claims) {
         req.auth = claims;
         const row = db.prepare("SELECT * FROM users WHERE id = ?").get(claims.sub) as Row | undefined;
         if (row) req.user = row as AuthUser;
+      }
+      
+      // Also check admin session (for master panel)
+      const adminSession = validateAdminSession(token);
+      if (adminSession) {
+        req.adminSession = adminSession;
+        const adminRow = db.prepare("SELECT * FROM admins WHERE id = ?").get(adminSession.adminId) as any | undefined;
+        if (adminRow) {
+          req.user = { id: adminRow.id, email: adminRow.email, display_name: adminRow.display_name, role: adminRow.role } as AuthUser;
+        }
       }
     }
   });
@@ -226,19 +242,49 @@ export async function buildApp(): Promise<FastifyInstance> {
       : reply.code(404).send({ error: "Unknown paymentId" });
   });
 
-  // Provider webhook (Razorpay configurable; mock auto)
+  // Provider webhook (Razorpay configurable; mock auto) — hardened
   app.post("/api/webhooks/payments", async (req, reply) => {
-    const body = req.body as Record<string, unknown>;
+    const rawBody = req.body;
+    const body = rawBody as Record<string, unknown>;
     const provider = String(body.provider ?? "mock");
     const gateway = getGateway();
+    
     if (gateway.provider !== provider && provider !== "mock") {
+      audit(null, "webhook.provider.mismatch", `provider=${provider}`);
       return { ok: false };
     }
+    
+    // Timestamp validation (prevent replay attacks) - max 5 min skew
+    const timestamp = Number(req.headers["x-razorpay-timestamp"] ?? req.headers["x-timestamp"] ?? 0);
+    if (timestamp && Math.abs(Date.now() - timestamp) > 5 * 60 * 1000) {
+      audit(null, "webhook.timestamp.invalid", `provider=${provider}`);
+      return reply.code(401).send({ ok: false, error: "Invalid timestamp" });
+    }
+    
+    // Nonce/idempotency key validation (prevent replay)
+    const idempotencyKey = String(req.headers["x-idempotency-key"] ?? req.headers["x-razorpay-event-id"] ?? "");
+    if (idempotencyKey) {
+      const existing = db.prepare("SELECT 1 FROM webhook_idempotency WHERE key = ? AND created_at > ?").get(idempotencyKey, Date.now() - 24 * 60 * 60 * 1000);
+      if (existing) {
+        audit(null, "webhook.replay.detected", `provider=${provider}, key=${idempotencyKey}`);
+        return reply.code(409).send({ ok: false, error: "Duplicate event" });
+      }
+      db.prepare("INSERT INTO webhook_idempotency (key, created_at) VALUES (?, ?)").run(idempotencyKey, Date.now());
+    }
+    
+    // Signature verification
     if (!gateway.verifyWebhook(JSON.stringify(req.body), req.headers as Record<string, string | string[] | undefined>)) {
       audit(null, "webhook.verify.failed", `provider=${provider}`);
       return reply.code(401).send({ ok: false });
     }
+    
+    // Idempotency record for the event
+    if (idempotencyKey) {
+      db.prepare("INSERT OR REPLACE INTO webhook_idempotency (key, created_at) VALUES (?, ?)").run(idempotencyKey, Date.now());
+    }
+    
     const result = await handleWebhook(body, provider);
+    audit(null, "webhook.processed", `provider=${provider}, result=${JSON.stringify(result)}`);
     return result;
   });
 

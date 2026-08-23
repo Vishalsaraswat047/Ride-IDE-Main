@@ -1,0 +1,18 @@
+{
+  "id": "fashion-launch",
+  "name": "Fashion Brand Launch",
+  "description": "Showcasing style and seasonal collections",
+  "version": "0.1.0",
+  "categories": [
+    "landing"
+  ],
+  "sections": [
+    "hero"
+  ],
+  "components": [
+    "Button",
+    "Card"
+  ],
+  "framework": "react",
+  "tailwindVersion": "4"
+}

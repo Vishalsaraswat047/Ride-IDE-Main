@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { workspace } from "../lib/hooks";
-import { Settings2, Play, Monitor, ArrowUpRight, Maximize2, User, ChevronDown, Store, LayoutDashboard } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { workspace, useSettings, useWorkspace } from "../lib/hooks";
+import { Settings2, Monitor, ArrowUpRight, Maximize2, User, ChevronDown, Store, LayoutDashboard, CreditCard, FolderOpen, FilePlus2, FolderInput, PackagePlus, Clock } from "lucide-react";
 import rideLogo from "../assets/ride-logo.png";
 
 interface TopBarProps {
@@ -12,13 +12,45 @@ interface TopBarProps {
   onDeploy: () => void;
   onSettings: () => void;
   onAccount: () => void;
+  setSettingsOpen?: (open: boolean) => void;
+  setSettingsSection?: (section: string | null) => void;
   onLayout: () => void;
   onMarketplace: () => void;
   onDashboard: () => void;
 }
 
-export function TopBar({ projectState, deps, onRun, onPreview, onDeploy, onSettings, onAccount, onLayout, onMarketplace, onDashboard }: TopBarProps) {
+export function TopBar({ deps, onDeploy, onSettings, onAccount, setSettingsOpen, setSettingsSection, onLayout, onMarketplace, onDashboard }: TopBarProps) {
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const { settings } = useSettings();
+  const ws = useWorkspace();
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!projectMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setProjectMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setProjectMenuOpen(false); };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [projectMenuOpen]);
+
+  const close = () => setProjectMenuOpen(false);
+
+  const openRecent = (root: string) => {
+    close();
+    void window.ride.workspace.open(root).then(async (r) => {
+      ws.setWorkspace(r);
+      const tree = await window.ride.workspace.listFiles();
+      ws.setTree(tree);
+    }).catch(() => undefined);
+  };
+
+  const recent = settings?.recentProjects ?? [];
 
   return (
     <div className="ride-topbar">
@@ -30,85 +62,99 @@ export function TopBar({ projectState, deps, onRun, onPreview, onDeploy, onSetti
           <span className="ride-brand-wordmark">RIDE</span>
         </span>
 
-        <div className="ride-project-selector">
+        <div className="ride-project-selector" ref={menuRef}>
           <button
             className="ride-btn ghost"
             onClick={() => setProjectMenuOpen(!projectMenuOpen)}
             aria-expanded={projectMenuOpen}
+            aria-haspopup="menu"
           >
             <span className="truncate max-w-[180px]">
-              {workspace.state.name ?? "RIDE"}
+              {workspace.state.name ?? "No Project"}
             </span>
             <ChevronDown className="h-3.5 w-3.5 ml-1" />
           </button>
-        </div>
 
-        {projectMenuOpen && (
-          <div className="ride-dropdown ride-project-dropdown">
-            <button className="ride-dropdown-item" onClick={() => window.ride.workspace.openProjectDialog()}>
-              <span className="flex items-center gap-2">
-                <span className="h-4 w-4 rounded bg-violet/20 flex items-center justify-center">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
-                  </svg>
+          {projectMenuOpen && (
+            <div className="ride-dropdown ride-project-dropdown" role="menu">
+              <button
+                className="ride-dropdown-item"
+                role="menuitem"
+                onClick={() => { close(); void window.dispatchEvent(new CustomEvent("ride:open-templates")); }}
+              >
+                <span className="flex items-center gap-2">
+                  <span className="flex h-4 w-4 items-center justify-center rounded bg-violet/20 text-violet">
+                    <PackagePlus className="h-3 w-3" />
+                  </span>
+                  New Project
                 </span>
-                Open Folder
-              </span>
-            </button>
-            <button className="ride-dropdown-item" onClick={() => window.ride.workspace.newFile()}>
-              <span className="flex items-center gap-2">
-                <span className="h-4 w-4 rounded bg-blue/20 flex items-center justify-center">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                    <polyline points="14 2 14 8 20 8"/>
-                    <line x1="16" y1="13" x2="8" y2="13"/>
-                    <line x1="16" y1="17" x2="8" y2="17"/>
-                    <polyline points="10 9 9 9 8 9"/>
-                  </svg>
+              </button>
+              <button
+                className="ride-dropdown-item"
+                role="menuitem"
+                onClick={() => { close(); void window.ride.workspace.openProjectDialog(); }}
+              >
+                <span className="flex items-center gap-2">
+                  <span className="flex h-4 w-4 items-center justify-center rounded bg-blue/20 text-blue">
+                    <FolderOpen className="h-3 w-3" />
+                  </span>
+                  Open Project…
                 </span>
-                New File
-              </span>
-            </button>
-            <button className="ride-dropdown-item" onClick={() => { setProjectMenuOpen(false); void window.ride.workspace.openProjectDialog(); }}>
-              <span className="flex items-center gap-2">
-                <span className="h-4 w-4 rounded bg-green/20 flex items-center justify-center">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                    <polyline points="17 8 12 3 7 8"/>
-                    <line x1="12" y1="3" x2="12" y2="15"/>
-                  </svg>
+              </button>
+              <button
+                className="ride-dropdown-item"
+                role="menuitem"
+                onClick={() => { close(); void window.ride.workspace.openProjectDialog(); }}
+              >
+                <span className="flex items-center gap-2">
+                  <span className="flex h-4 w-4 items-center justify-center rounded bg-green/20 text-green">
+                    <FolderInput className="h-3 w-3" />
+                  </span>
+                  Import Project
                 </span>
-                Clone Repository
-              </span>
-            </button>
-            <button className="ride-dropdown-item" onClick={() => { setProjectMenuOpen(false); void window.ride.workspace.openProjectDialog(); }}>
-              <span className="flex items-center gap-2">
-                <span className="h-4 w-4 rounded bg-orange/20 flex items-center justify-center">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                    <polyline points="17 8 12 3 7 8"/>
-                    <line x1="12" y1="3" x2="12" y2="15"/>
-                  </svg>
+              </button>
+              <button
+                className="ride-dropdown-item"
+                role="menuitem"
+                onClick={() => { close(); void newFileAndLoad(ws); }}
+              >
+                <span className="flex items-center gap-2">
+                  <span className="flex h-4 w-4 items-center justify-center rounded bg-orange/20 text-orange">
+                    <FilePlus2 className="h-3 w-3" />
+                  </span>
+                  New File
                 </span>
-                Import Project
-              </span>
-            </button>
-            <hr className="border-hairline my-1" />
-            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-mute">Recent</div>
-            <div className="px-2 py-2 text-[11px] text-mute">No recent projects</div>
-          </div>
-        )}
+              </button>
+              <hr className="border-hairline my-1" />
+              <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-mute">Recent Projects</div>
+              {recent.length === 0 ? (
+                <div className="px-2.5 py-2 text-[11px] text-mute">No recent projects</div>
+              ) : (
+                recent.slice(0, 8).map((p) => (
+                  <button
+                    key={p.root}
+                    className="ride-dropdown-item"
+                    role="menuitem"
+                    onClick={() => openRecent(p.root)}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-canvas-soft-2 text-mute">
+                        <Clock className="h-3 w-3" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate">{p.name}</span>
+                        <span className="block truncate text-[10px] text-mute">{p.root}</span>
+                      </span>
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="ride-topbar-center">
-        <button className="ride-btn primary" onClick={onRun} title="Run (Ctrl+R)">
-          <Play className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Run</span>
-        </button>
-        <button className="ride-btn ghost" onClick={onPreview} title="Preview">
-          <Monitor className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Preview</span>
-        </button>
         <button className="ride-btn ghost" onClick={onDashboard} title="My Dashboard">
           <LayoutDashboard className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Dashboard</span>
@@ -137,10 +183,24 @@ export function TopBar({ projectState, deps, onRun, onPreview, onDeploy, onSetti
             <User className="h-3.5 w-3.5" />
           </button>
         </div>
+        <button className="ride-btn ghost" onClick={() => { if (setSettingsOpen) setSettingsOpen(true); if (setSettingsSection) setSettingsSection("plans"); }} title="Plans & Billing">
+          <CreditCard className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Plans</span>
+        </button>
         {deps.ollama && (
           <span className="ride-status-badge">ollama</span>
         )}
       </div>
     </div>
   );
+}
+
+function newFileAndLoad(ws: ReturnType<typeof useWorkspace>): Promise<void> {
+  return window.ride.workspace.newFile().then(async (result) => {
+    if (!result) return;
+    ws.setWorkspace(result.workspace);
+    const tree = await window.ride.workspace.listFiles();
+    ws.setTree(tree);
+    ws.openFile({ path: "untitled", content: "", language: "plaintext" });
+  });
 }

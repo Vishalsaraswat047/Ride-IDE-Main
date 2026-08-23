@@ -4,6 +4,7 @@ import { shell } from "electron";
 import type { OAuthDeviceFlow, OAuthPollResult } from "@ride/contracts";
 import { credentialService } from "../credential";
 import { localAuthStore, type StoredUser } from "./localStore";
+import { getAllPlans, getUserRegion, getPricingForRegion } from "@ride/pricing";
 
 export interface AuthProvider {
   id: string;
@@ -498,20 +499,76 @@ async verifyEmail(token: string): Promise<AuthResult> {
   /** Convenience: returns human-readable plan name for the current user's account type */
   getCurrentPlanName(): string {
     const status = this.getAccountStatus();
-    return accountStatusToPlanName(status);
+    const region = getUserRegion(this.currentUser);
+    const pricing = getPricingForRegion(region);
+
+    switch (status) {
+      case AccountStatus.Student: {
+        const p = pricing.student;
+        const symbol = p.currency === "INR" ? "₹" : "$";
+        const amt = p.price / 100;
+        return `Student (${symbol}${amt}/project)`;
+      }
+      case AccountStatus.Developer: {
+        const p = pricing.developer;
+        const symbol = p.currency === "INR" ? "₹" : "$";
+        const amt = p.price / 100;
+        return `Developer (${symbol}${amt}/project)`;
+      }
+      default:
+        return "Unverified";
+    }
   }
 
   /** Get the billing plan details for the current user's account type. */
   getCurrentBillingPlan() {
     const status = this.getAccountStatus();
+    const region = getUserRegion(this.currentUser);
+    const plans = getPricingForRegion(region);
+
     switch (status) {
       case AccountStatus.Student:
-        return BillingPlans.student;
+        return {
+          id: plans.student.id,
+          name: plans.student.name,
+          price: plans.student.price,
+          currency: plans.student.currency,
+          interval: plans.student.interval,
+          per: plans.student.per,
+          description: plans.student.description,
+          features: [...plans.student.features],
+        };
       case AccountStatus.Developer:
-        return BillingPlans.developer;
+        return {
+          id: plans.developer.id,
+          name: plans.developer.name,
+          price: plans.developer.price,
+          currency: plans.developer.currency,
+          interval: plans.developer.interval,
+          per: plans.developer.per,
+          description: plans.developer.description,
+          features: [...plans.developer.features],
+        };
       default:
         return null;
     }
+  }
+
+  /** Return the list of all plans for the user's region. */
+  async listPlans(): Promise<import("@ride/contracts").BillingPlan[]> {
+    const region = getUserRegion(this.currentUser);
+    const plans = getAllPlans(region);
+    return plans.map((p) => ({
+      id: p.id,
+      name: p.name,
+      price: p.price,
+      currency: p.currency,
+      interval: p.interval,
+      per: p.per,
+      description: p.description,
+      features: [...p.features],
+      contactSales: p.contactSales,
+    }));
   }
 
 // -------------------------------------------------------------------------

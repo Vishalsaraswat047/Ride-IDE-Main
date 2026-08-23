@@ -3,7 +3,7 @@
  * UI, keyboard, palette, menus, settings, and (later) the AI agent can trigger.
  */
 
-export type CommandCategory = "file" | "view" | "git" | "ai" | "settings" | "help";
+export type CommandCategory = "file" | "edit" | "selection" | "view" | "go" | "run" | "terminal" | "git" | "ai" | "settings" | "help";
 
 export interface RideCommand {
   id: string;

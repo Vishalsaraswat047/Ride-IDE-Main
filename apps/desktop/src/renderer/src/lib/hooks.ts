@@ -96,14 +96,23 @@ export function useAuth(): {
   refresh: () => void;
   getCurrentPlanName: () => Promise<string>;
   getCurrentBillingPlan: () => Promise<import("@ride/contracts").BillingPlan | null>;
+  // Student verification
+  listPlans: () => Promise<import("@ride/contracts").BillingPlan[]>;
+  setAccountType: (type: string) => Promise<import("@ride/contracts").UserAccount | null>;
+  studentLookup: (email: string) => Promise<import("@ride/contracts").StudentLookupResult>;
+  studentSendCode: (email: string) => Promise<import("@ride/contracts").StudentSendCodeResult>;
+  studentVerifyCode: (email: string, code: string) => Promise<import("@ride/contracts").StudentVerifyCodeResult>;
+  revokeStudentVerification: () => Promise<import("@ride/contracts").UserAccount | null>;
 } {
   const [user, setUser] = useState<UserAccount | null>(null);
   const [providers, setProviders] = useState<AuthProvider[]>([]);
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(() => {
-    void window.ride.auth.getCurrentUser().then(setUser);
-    void window.ride.auth.getProviders().then(setProviders).finally(() => setLoading(false));
+    void Promise.all([
+      window.ride.auth.getCurrentUser().then(setUser).catch(() => setUser(null)),
+      window.ride.auth.getProviders().then(setProviders).catch(() => setProviders([])),
+    ]).finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
@@ -126,8 +135,14 @@ export function useAuth(): {
 
   const getCurrentPlanName = useCallback(() => window.ride.auth.getCurrentPlanName(), []);
   const getCurrentBillingPlan = useCallback(() => window.ride.auth.getCurrentBillingPlan(), []);
+  const listPlans = useCallback(() => window.ride.auth.listPlans(), []);
+  const setAccountType = useCallback((type: string) => window.ride.auth.setAccountType(type), []);
+  const studentLookup = useCallback((email: string) => window.ride.auth.studentLookup(email), []);
+  const studentSendCode = useCallback((email: string) => window.ride.auth.studentSendCode(email), []);
+  const studentVerifyCode = useCallback((email: string, code: string) => window.ride.auth.studentVerifyCode(email, code), []);
+  const revokeStudentVerification = useCallback(() => window.ride.auth.studentRevoke(), []);
 
-  return { user, providers, loading, login, signup, oauthBegin, oauthPoll, logout, logoutAll, requestPasswordReset, confirmPasswordReset, verifyEmail, refresh, getCurrentPlanName, getCurrentBillingPlan };
+  return { user, providers, loading, login, signup, oauthBegin, oauthPoll, logout, logoutAll, requestPasswordReset, confirmPasswordReset, verifyEmail, refresh, getCurrentPlanName, getCurrentBillingPlan, listPlans, setAccountType, studentLookup, studentSendCode, studentVerifyCode, revokeStudentVerification };
 }
 
 /** Providers + models + API keys for the AI settings area. */

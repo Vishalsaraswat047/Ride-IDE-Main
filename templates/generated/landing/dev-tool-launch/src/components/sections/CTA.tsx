@@ -1,0 +1,55 @@
+'use client'
+import { ArrowRight, CheckCircle, Zap, Shield, Database, Github, Twitter, Terminal } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
+import { Section, Container } from '@/components/layout/Section'
+import { cn } from '@/lib/utils'
+
+export function CTA() {
+  return (
+    <Section id="cta" className="relative overflow-hidden">
+      <div className="absolute inset-0 -z-10 bg-gradient-to-b from-primary/10 via-transparent to-transparent" />
+      <Container>
+        <div className="relative rounded-3xl bg-gradient-to-br from-primary via-primary/80 to-primary/60 p-8 md:p-12 lg:p-16 text-center overflow-hidden">
+          <div className="absolute inset-0 -z-10 overflow-hidden">
+            <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-primary/20 rounded-full blur-3xl animate-pulse-glow" />
+            <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-accent/10 rounded-full blur-3xl animate-pulse-glow" style={{ animationDelay: '1s' }} />
+          </div>
+          <div className="relative z-10 mx-auto max-w-3xl">
+            <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-4 py-1.5 text-sm font-medium text-white/80 mb-6">
+              <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse" />
+              Ready to ship faster?
+            </span>
+            <h2 className="font-display font-bold tracking-tight text-4xl md:text-5xl lg:text-6xl text-white mb-6">
+              Start Building with
+              <br />
+              <span className="text-accent">Zero Config</span>
+            </h2>
+            <p className="text-lg md:text-xl text-white/80 mb-10 max-w-2xl mx-auto leading-relaxed">
+              Join 10,000+ developers shipping faster with Rivet. Free forever for individuals. 
+              Deploy your first project in under 2 minutes.
+            </p>
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
+              <Button size="xl" variant="secondary" iconPosition="right" className="group bg-white text-primary hover:bg-white/90 shadow-xl hover:shadow-2xl">
+                Download for Free
+                <ArrowRight className="h-6 w-6 transition-transform group-hover:translate-x-1" />
+              </Button>
+              <Button size="xl" variant="outline" className="border-white/30 text-white hover:bg-white/10 group">
+                <Github className="h-5 w-5 mr-2"/> View on GitHub
+              </Button>
+            </div>
+            <div className="mt-12 flex flex-wrap items-center justify-center gap-8 text-white/70">
+              <div className="flex items-center gap-2"><CheckCircle className="h-5 w-5 text-accent" /><span>No credit card</span></div>
+              <div className="flex items-center gap-2"><CheckCircle className="h-5 w-5 text-accent" /><span>TypeScript native</span></div>
+              <div className="flex items-center gap-2"><CheckCircle className="h-5 w-5 text-accent" /><span>Cancel anytime</span></div>
+            </div>
+            <div className="mt-10 grid grid-cols-2 md:grid-cols-4 gap-6">
+              {[{icon: Zap, label: 'Sub-100ms Reload', value: '<100ms'}, {icon: Shield, label: 'Secure by Default', value: 'SOC 2'}, {icon: Terminal, label: 'TypeScript First', value: '100%'}, {icon: Database, label: 'Edge Deploy', value: '35+ Regions'}].map((stat, index) => (
+                <div key={stat.label} className="text-center"><div className="flex items-center justify-center gap-2 mb-2"><stat.icon className="h-6 w-6 text-accent" /><span className="font-display font-bold text-2xl text-white">{stat.value}</span></div><p className="text-white/70 text-sm">{stat.label}</p></div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </Container>
+    </Section>
+  )
+}

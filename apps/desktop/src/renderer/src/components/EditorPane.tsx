@@ -21,7 +21,24 @@ export function EditorPane() {
   const { settings } = useSettings();
   const settingsRef = useRef<RideSettings | null>(settings);
   settingsRef.current = settings;
+  const editorRef = useRef<any>(null);
   useEffect(() => workspace.subscribe(() => force((n) => n + 1)), []);
+
+  useEffect(() => {
+    const handler = (e: CustomEvent<{ actionId: string; args?: unknown }>) => {
+      const editor = editorRef.current;
+      if (editor && e.detail.actionId) {
+        editor.trigger("keyboard", e.detail.actionId, e.detail.args);
+      }
+    };
+    window.addEventListener("ride:editor-command", handler as EventListener);
+    return () => window.removeEventListener("ride:editor-command", handler as EventListener);
+  }, []);
+
+  const handleEditorMount = (editor: any, monaco: any) => {
+    editorRef.current = editor;
+    if (onMount) onMount(editor, monaco);
+  };
 
   const active = workspace.activeTab;
   if (!active) {
@@ -114,7 +131,7 @@ export function EditorPane() {
           value={value}
           language={detectLang(active.path)}
           theme={theme}
-          onMount={onMount}
+          onMount={handleEditorMount}
           onChange={(v) => workspace.updateContent(active.path, v ?? "")}
           options={{
             fontSize: settings?.workbench.fontSize ?? 13,

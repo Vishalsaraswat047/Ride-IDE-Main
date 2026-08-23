@@ -48,7 +48,7 @@ export function AgentPanel({ view, onViewChange, width, onResize }: AgentPanelPr
   const toolStepRef = useRef(new Map<string, string>());
   const lastUserPrompt = useRef<string>("");
   const lastFailed = useRef(false);
-  const { selected } = useModels();
+  const { models, selected, select } = useModels();
 
   useEffect(() => {
     void window.ride.agent.usage().then((u) => setUsage({ promptTokens: u.promptTokens, completionTokens: u.completionTokens, cost: u.estimatedCost }));
@@ -286,7 +286,7 @@ export function AgentPanel({ view, onViewChange, width, onResize }: AgentPanelPr
 
   return (
     <Tabs defaultValue="chat" className="flex h-full flex-col">
-      <div className="flex h-11 shrink-0 items-center gap-3 border-b border-hairline px-4">
+      <div className="flex h-12 shrink-0 items-center gap-3 border-b border-hairline px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-brand-orange/30 to-brand-magenta/25 ring-1 ring-brand-ember/25">
             {running ? <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-ember" /> : <Sparkles className="h-3.5 w-3.5 text-brand-ember" />}
@@ -310,6 +310,19 @@ export function AgentPanel({ view, onViewChange, width, onResize }: AgentPanelPr
         </span>
 
         <div className="ml-auto flex items-center gap-3">
+          {models.length > 0 && (
+            <select
+              value={selected || ""}
+              onChange={(e) => select(e.target.value)}
+              className="bg-transparent px-2.5 py-1 text-xs text-mute border border-hairline rounded-md outline-none transition-colors hover:border-hairline-strong focus:ring-1 focus:ring-link/15 font-mono cursor-pointer"
+            >
+              {models.map((model) => (
+                <option key={model.id} value={model.id}>
+                  {model.label || model.id}
+                </option>
+              ))}
+            </select>
+          )}
           {running && (
             <button onClick={cancel} className="flex items-center gap-1.5 rounded-lg border border-error/20 bg-error/10 px-2.5 py-1.5 text-[11px] font-semibold text-error transition-colors hover:bg-error/15 ride-focus-ring">
               <Square className="h-3 w-3" /> Stop
@@ -325,7 +338,7 @@ export function AgentPanel({ view, onViewChange, width, onResize }: AgentPanelPr
         </div>
       </div>
 
-      <TabsList className="ride-agent-tabs mx-2.5 mb-2 self-start overflow-x-auto [scrollbar-width:none]">
+      <TabsList className="ride-agent-tabs mx-3 my-2.5 self-start overflow-x-auto [scrollbar-width:none]">
         <TabsTrigger value="chat">Chat</TabsTrigger>
         <TabsTrigger value="timeline">Timeline {steps.length > 0 && `(${steps.length})`}</TabsTrigger>
         <TabsTrigger value="artifacts">Artifacts {artifacts.length > 0 && `(${artifacts.length})`}</TabsTrigger>

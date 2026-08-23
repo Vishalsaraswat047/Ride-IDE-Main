@@ -9,14 +9,14 @@ import { registerArtifactHandlers } from "./handlers/artifacts";
 import { registerEditorHandlers } from "./handlers/editor";
 import { registerAppHandlers } from "./handlers/app";
 import { registerSettingsHandlers } from "./handlers/settings";
-import { registerPreviewHandlers } from "./handlers/preview";
 import { registerAuthHandlers } from "./handlers/auth";
 import { registerHostingerHandlers } from "./handlers/hostinger";
 import { registerProviderHandlers } from "./handlers/providers";
 import { registerLocalAiHandlers } from "./handlers/localAi";
+import { registerPreviewHandlers } from "./handlers/preview";
+import { registerFrodgeHandlers } from "./handlers/frodge";
 import { registerExtensionHandlers } from "./handlers/extensions";
 import { registerPluginHandlers } from "./handlers/plugins";
-import { pluginService } from "./services/plugins";
 import { registerTaskHandlers } from "./handlers/tasks";
 import { registerMcpHandlers } from "./handlers/mcp";
 import { registerShareHandlers } from "./handlers/share";
@@ -27,12 +27,22 @@ import { WorkspaceManager } from "./services/workspace";
 import { settingsManager } from "./services/settings";
 import { schedulerService } from "./services/scheduler";
 import { authService } from "./services/auth";
+import { pluginService } from "./services/plugins";
+import { frodgeService } from "./services/frodge";
 
-const ICON_PATH = join(__dirname, "../../resources/icon.png");
+const ICON_PATH = join(__dirname, "../../resources/icon.ico");
 
-// Associate the running app with its installed identity so Windows shows the
-// RIDE logo in the taskbar (and for notifications) instead of a generic icon.
+// Set AppUserModelId BEFORE creating any windows - this ensures Windows
+// uses the correct icon and taskbar identity for RIDE
 app.setAppUserModelId("com.ride.app");
+
+// Single-instance handling: ensure only one RIDE instance runs
+const gotTheLock = app.requestSingleInstanceLock();
+
+if (!gotTheLock) {
+  app.quit();
+  process.exit(0);
+}
 
 // The GPU process can crash on some Windows graphics stacks (drivers, remote
 // desktops, VMs), taking the whole app down. Force software rendering so RIDE
@@ -141,6 +151,14 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
+  // Handle second instance launch - focus the existing window
+  app.on("second-instance", () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
   await settingsManager.init();
   await schedulerService.init();
   await pluginService.init();
@@ -152,6 +170,7 @@ app.whenReady().then(async () => {
   registerHostingerHandlers();
   registerProviderHandlers();
   registerLocalAiHandlers();
+  registerFrodgeHandlers();
   registerExtensionHandlers();
   registerPluginHandlers();
   registerWorkspaceHandlers(workspaceManager);
@@ -167,11 +186,25 @@ app.whenReady().then(async () => {
   registerGalaxyHandlers();
   registerShipHandlers();
   registerPreviewHandlers(workspaceManager);
+  
+  // Auto-start FRODGE server on app ready
+  try {
+    console.log("[Main] Starting FRODGE server...");
+    await frodgeService.start();
+  } catch (error) {
+    console.warn("[Main] FRODGE auto-start failed (will retry on first chat):", error);
+  }
+
   ipcMain.handle("dashboard:open", () => {
     createDashboardWindow();
     return { ok: true };
   });
   createWindow();
+
+  // Listen for renderer ready signal
+  ipcMain.on("renderer-ready", (event, payload) => {
+    console.log("[Main] Renderer ready:", payload);
+  });
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

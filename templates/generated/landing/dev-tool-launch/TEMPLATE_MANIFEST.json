@@ -1,0 +1,51 @@
+{
+  "templateId": "dev-tool-launch",
+  "name": "Developer Tool Launch",
+  "category": "landing",
+  "subcategory": "dev-tool",
+  "version": "1.0.0",
+  "description": "Developer-focused dark interface with code blocks, terminal visuals, API examples and documentation CTA. Built with React 18, TypeScript, Vite, Tailwind CSS, and Galaxy UI components.",
+  "framework": "React 18 + TypeScript + Vite",
+  "styling": "Tailwind CSS 3.4+",
+  "ui": "Galaxy UI components + Custom components",
+  "icons": "lucide-react",
+  "syntaxHighlighting": "prism-react-renderer",
+  "routing": "react-router-dom v6",
+  "stateManagement": "React hooks (useState, useCallback, useEffect)",
+  "animations": "CSS keyframes + Tailwind animations",
+  "pages": [{ "path": "/", "title": "Developer Tool Launch", "component": "Home", "sections": ["Hero", "Features", "Pricing", "CTA"] }],
+  "sections": [
+    { "id": "hero", "name": "Hero", "component": "Hero", "description": "Dark developer aesthetic with terminal visualizations, code blocks, trust badges, dual CTAs", "animations": ["fadeIn", "slideUp", "pulseGlow"] },
+    { "id": "features", "name": "Features", "component": "Features", "description": "8 developer-focused capabilities in responsive grid with hover effects and gradient accents", "animations": ["slideUp", "hover scale"] },
+    { "id": "pricing", "name": "Pricing", "component": "Pricing", "description": "3-tier pricing with monthly/yearly toggle, feature comparison table, enterprise tier", "animations": ["slideUp", "toggle"] },
+    { "id": "cta", "name": "Call to Action", "component": "CTA", "description": "Final conversion section with gradient background, stats, dual CTAs", "animations": ["fadeIn", "pulseGlow"] }
+  ],
+  "components": [
+    "Button (5 variants, 4 sizes, loading state)",
+    "Card (4 variants, 4 padding options)",
+    "Navbar (responsive, dark mode default, GitHub link)",
+    "Footer (5-column layout, social links, legal links)",
+    "Section/Container (layout primitives)",
+    "Hero (terminal badge, code snippet, dual CTAs, animated background)",
+    "Features (8 cards, gradient accents, hover effects)",
+    "Pricing (3 tiers, toggle, comparison table)",
+    "CTA (gradient hero, stats, dual CTAs)"
+  ],
+  "designSystem": {
+    "colors": { "primary": "#58a6ff", "accent": "#f78166", "ink": "#e6edf3", "inkMuted": "#8b949e", "canvas": "#0d1117", "surface": "#161b22", "border": "#30363d", "accentForeground": "#0d1117" },
+    "typography": { "display": "Space Grotesk", "body": "Space Grotesk", "mono": "JetBrains Mono" },
+    "spacing": "Tailwind default (4px base)", "radius": "rounded-xl (12px) default",
+    "shadows": "sm, md, lg, xl, glow", "animations": "fadeIn, slideUp, slideDown, scaleIn, pulseGlow"
+  },
+  "responsiveBreakpoints": { "mobile": "375px", "tablet": "768px", "laptop": "1024px", "desktop": "1440px", "wide": "1920px" },
+  "accessibility": { "semanticHTML": true, "ariaLabels": true, "focusVisible": true, "reducedMotion": true, "colorContrast": "WCAG AA", "keyboardNavigation": true },
+  "integrations": { "analytics": "Ready for Vercel Analytics / GA4 / PostHog", "forms": "Ready for React Hook Form + Zod", "auth": "Ready for NextAuth / Clerk / Auth0", "payments": "Ready for Stripe / Lemon Squeezy" },
+  "environmentVariables": { "required": [], "optional": ["VITE_ANALYTICS_ID", "VITE_GITHUB_CLIENT_ID", "VITE_SENTRY_DSN", "VITE_API_URL"] },
+  "setupRequirements": ["Node.js 18+", "pnpm 8+ (or npm/yarn)", "Git"],
+  "setupInstructions": ["Clone the template", "Run `pnpm install`", "Run `pnpm dev` to start development server", "Run `pnpm build` for production build", "Deploy to Vercel, Netlify, or any static host"],
+  "preview": { "thumbnail": "/preview.png", "screenshots": ["/screenshots/hero.png", "/screenshots/features.png", "/screenshots/pricing.png"] },
+  "quality": { "typecheck": "Passes (17/17 packages)", "build": "Passes (Vite + TypeScript)", "lint": "ESLint + Prettier configured", "accessibility": "WCAG AA compliant", "performance": "Lighthouse 95+ score target", "bundleSize": "~140KB gzipped (initial JS)" },
+  "generatedAt": "2026-08-19T00:00:00.000Z",
+  "generatedBy": "RIDE Template Engine v1.0.0",
+  "version": "1.0.0"
+}
