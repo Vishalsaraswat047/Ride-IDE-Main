@@ -16,7 +16,10 @@ RequestExecutionLevel user
 ; === UI Settings ===
 !insertmacro MUI_PAGE_Welcome
 !insertmacro MUI_PAGE_InstallDir
-!insertmacro MUI_PAGE_Finish
+!insertmacro MUI_PAGE_FINISH
+!define MUI_FINISHPAGE_RUN "$INSTDIR\RIDE.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Launch RIDE IDE"
+!define MUI_FINISHPAGE_SHOWREADME ""
 
 !insertmacro MUI_WelcomeCaption "RIDE IDE Installation"
 !insertmacro MUI_Welcome "RIDE - The AI-native IDE with Frodge & Ryzen" "Welcome to the RIDE IDE setup wizard. This will install the latest version of RIDE with Frodge and Ryzen AI models."
@@ -64,11 +67,6 @@ Section
   CreateDirectory "$INSTDIR\templates\generated\desktop"
   CreateDirectory "$INSTDIR\templates\generated\starter"
   
-  ; Copy all files from the application directory
-  File /r "*.*" "$INSTDIR"
-  ; Copy templates
-  File /r "templates\*" "$INSTDIR"
-  
   ; Create config.yaml
   StrCpy $R0 "$INSTDIR\config.yaml"
   FileOpen $R1 $R0 w
@@ -78,7 +76,7 @@ Section
   ; Create .env file
   StrCpy $R0 "$INSTDIR\.env"
   FileOpen $R1 $R0 w
-  FileWrite $R1 "# RIDE Environment Variables" + "$" + "RIDE_VERSION=0.4.3" + "$" + "RIDE_DATA_DIR=$INSTDIR\data" + "$" + "FRODGE_MODEL_PATH=$INSTDIR\data\models\frodge\model.bin" + "$" + "FRODGE_VERSION=0.9.2" + "$" + "RYZEN_MODEL_PATH=$INSTDIR\data\models\ryzen\model.bin" + "$" + "RYZEN_VERSION=0.8.1" + "$" + "FRODGE_ENDPOINT=http://localhost:11435" + "$" + "RYZEN_ENDPOINT=http://localhost:11436" + "$" + "$"
+  FileWrite $R1 "# RIDE Environment Variables" + "$" + "RIDE_VERSION=0.4.3" + "$" + "RIDE_DATA_DIR=$INSTDIR\data" + "$" + "FRODGE_MODEL_PATH=$INSTDIR\data\models\frodge\model.bin" + "$" + "FRODGE_VERSION=0.9.2" + "$" + "RYZEN_MODEL_PATH=$INSTDIR\data\models\ryzen\model.bin" + "$" + "RYZEN_VERSION=0.8.1" + "$" + "FRODGE_ENDPOINT=http://localhost:11435" + "$" + "RYZEN_ENDPOINT=http://localhost:11436" + "$"
   FileClose $R1
   
   ; Create model download marker (app checks this on first run)
@@ -89,9 +87,7 @@ Section
   
   ; Create shortcuts
   Call CreateShortcuts
-  
-  ; Success message
-  MessageBox MB_OK "RIDE IDE has been installed successfully!" "Installation Complete"
+   
 SectionEnd
 
 ; === Post-Install Section ===

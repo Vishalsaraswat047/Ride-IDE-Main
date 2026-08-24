@@ -42,6 +42,8 @@ nsis:
   installerHeaderIcon: resources/icon.ico
   license: resources/license.txt
   artifactName: RIDE-Setup-${version}.exe
+  perMachine: false
+  runAfterFinish: true
 publish:
   - provider: github
     owner: Vishalsaraswat047

@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, shell } from "electron";
 import { join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { registerWorkspaceHandlers } from "./handlers/workspace";
 import { registerTemplateHandlers } from "./handlers/templates";
 import { registerGitHandlers } from "./handlers/git";
@@ -152,7 +153,83 @@ function createWindow(): void {
   });
 }
 
+async function ensureFirstRunSetup(): Promise<void> {
+  const userDataPath = app.getPath("userData");
+  const dataPath = join(userDataPath, "data");
+  const modelsPath = join(dataPath, "models");
+  const frodgePath = join(modelsPath, "frodge");
+  const ryzenPath = join(modelsPath, "ryzen");
+  const cachePath = join(dataPath, "cache");
+  const frodgeCachePath = join(cachePath, "frodge");
+  const ryzenCachePath = join(cachePath, "ryzen");
+  const logsPath = join(dataPath, "logs");
+  const projectsPath = join(dataPath, "projects");
+  const templatesPath = join(dataPath, "templates");
+  
+  // Create directories
+  const dirs = [dataPath, modelsPath, frodgePath, ryzenPath, cachePath, frodgeCachePath, ryzenCachePath, logsPath, projectsPath];
+  for (const dir of dirs) {
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+    }
+  }
+  
+  // Create config.yaml
+  const configPath = join(userDataPath, "config.yaml");
+  if (!existsSync(configPath)) {
+    const config = `# RIDE Configuration with Pre-installed Models
+FRODGE_ENABLED=true
+FRODGE_MODEL_PATH=${join(modelsPath, "frodge", "model.bin")}
+FRODGE_ENDPOINT=http://localhost:11435
+FRODGE_VERSION=0.9.2
+FRODGE_MAX_CONTEXT=128000
+RYZEN_ENABLED=true
+RYZEN_MODEL_PATH=${join(modelsPath, "ryzen", "model.bin")}
+RYZEN_ENDPOINT=http://localhost:11436
+RYZEN_VERSION=0.8.1
+RYZEN_MAX_CONTEXT=32000
+RIDE_VERSION=${app.getVersion()}
+RIDE_DATA_DIR=${dataPath}
+LOG_LEVEL=info
+RYZEN_REQUIRED_TIER=developer
+FRODGE_LOCAL_ENDPOINT=http://localhost:11435
+RYZEN_LOCAL_ENDPOINT=http://localhost:11436
+MODEL_LOAD_TIMEOUT=30000
+FRODGE_LOCAL_START=true
+RYZEN_LOCAL_START=true
+SKIP_ONBOARDING=true
+DIRECT_IDE=true
+SKIP_WELCOME_SCREEN=true
+`;
+    writeFileSync(configPath, config);
+  }
+  
+  // Create .env file
+  const envPath = join(userDataPath, ".env");
+  if (!existsSync(envPath)) {
+    const env = `RIDE_VERSION=${app.getVersion()}
+RIDE_DATA_DIR=${dataPath}
+FRODGE_MODEL_PATH=${join(modelsPath, "frodge", "model.bin")}
+FRODGE_VERSION=0.9.2
+RYZEN_MODEL_PATH=${join(modelsPath, "ryzen", "model.bin")}
+RYZEN_VERSION=0.8.1
+FRODGE_ENDPOINT=http://localhost:11435
+RYZEN_ENDPOINT=http://localhost:11436
+`;
+    writeFileSync(envPath, env);
+  }
+  
+  // Create model download marker
+  const markerPath = join(modelsPath, ".download_models");
+  if (!existsSync(markerPath)) {
+    writeFileSync(markerPath, "1\n");
+  }
+}
+
 app.whenReady().then(async () => {
+  // First-run setup: create directories and config files
+  await ensureFirstRunSetup();
+  
   // Handle second instance launch - focus the existing window
   app.on("second-instance", () => {
     if (mainWindow) {
