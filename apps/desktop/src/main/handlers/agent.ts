@@ -17,6 +17,8 @@ import { credentialService } from "../services/credential";
 import { buildQuinnOptions, memoryContextFor, persistSessionMemory } from "../services/quinn";
 import { sendToRenderer } from "../index";
 import { getPolicy } from "./workspace";
+import { getFrodgeService } from "../services/frodge";
+import { getRyzenService } from "../services/ryzen";
 
 const exec = promisify(execFile);
 
@@ -257,6 +259,17 @@ export function registerAgentHandlers(workspace: WorkspaceManager): void {
     }
     
     const cwd = req.cwd || app.getPath("home");
+
+    // Ensure FRODGE/RYZEN services are running if those models are selected
+    if (modelId === "frodge" || modelId === "ryzen") {
+      const frodgeService = getFrodgeService();
+      const ryzenService = getRyzenService();
+      if (modelId === "frodge") {
+        await frodgeService.ensureRunning();
+      } else if (modelId === "ryzen") {
+        await ryzenService.ensureRunning();
+      }
+    }
 
     let prompt = await enrichPrompt(cwd, req.prompt, req.files);
     prompt = await addCodebaseContext(workspace, prompt);

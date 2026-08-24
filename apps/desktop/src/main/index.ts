@@ -303,22 +303,6 @@ app.whenReady().then(async () => {
   registerGalaxyHandlers();
   registerShipHandlers();
   registerPreviewHandlers(workspaceManager);
-  
-  // Auto-start FRODGE server on app ready
-  try {
-    console.log("[Main] Starting FRODGE server...");
-    await getFrodgeService().start();
-  } catch (error) {
-    console.warn("[Main] FRODGE auto-start failed (will retry on first chat):", error);
-  }
-  
-  // Auto-start RYZEN server on app ready
-  try {
-    console.log("[Main] Starting RYZEN server...");
-    await getRyzenService().start();
-  } catch (error) {
-    console.warn("[Main] RYZEN auto-start failed (will retry on first use):", error);
-  }
 
   ipcMain.handle("dashboard:open", () => {
     createDashboardWindow();
