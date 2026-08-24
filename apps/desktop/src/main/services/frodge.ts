@@ -386,3 +386,12 @@ export class FrodgeService extends EventEmitter {
 }
 
 export const frodgeService = new FrodgeService();
+
+// Lazy getter to ensure settingsManager is initialized
+let _frodgeServiceInstance: FrodgeService | null = null;
+export function getFrodgeService(): FrodgeService {
+  if (!_frodgeServiceInstance) {
+    _frodgeServiceInstance = new FrodgeService();
+  }
+  return _frodgeServiceInstance;
+}

@@ -380,3 +380,12 @@ export class RyzenService extends EventEmitter {
 }
 
 export const ryzenService = new RyzenService();
+
+// Lazy getter to ensure settingsManager is initialized
+let _ryzenServiceInstance: RyzenService | null = null;
+export function getRyzenService(): RyzenService {
+  if (!_ryzenServiceInstance) {
+    _ryzenServiceInstance = new RyzenService();
+  }
+  return _ryzenServiceInstance;
+}

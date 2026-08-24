@@ -30,8 +30,8 @@ import { settingsManager } from "./services/settings";
 import { schedulerService } from "./services/scheduler";
 import { authService } from "./services/auth";
 import { pluginService } from "./services/plugins";
-import { frodgeService } from "./services/frodge";
-import { ryzenService } from "./services/ryzen";
+import { getFrodgeService } from "./services/frodge";
+import { getRyzenService } from "./services/ryzen";
 
 const ICON_PATH = join(__dirname, "../../resources/icon.ico");
 
@@ -307,7 +307,7 @@ app.whenReady().then(async () => {
   // Auto-start FRODGE server on app ready
   try {
     console.log("[Main] Starting FRODGE server...");
-    await frodgeService.start();
+    await getFrodgeService().start();
   } catch (error) {
     console.warn("[Main] FRODGE auto-start failed (will retry on first chat):", error);
   }
@@ -315,7 +315,7 @@ app.whenReady().then(async () => {
   // Auto-start RYZEN server on app ready
   try {
     console.log("[Main] Starting RYZEN server...");
-    await ryzenService.start();
+    await getRyzenService().start();
   } catch (error) {
     console.warn("[Main] RYZEN auto-start failed (will retry on first use):", error);
   }

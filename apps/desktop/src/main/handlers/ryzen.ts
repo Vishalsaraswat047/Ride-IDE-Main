@@ -1,17 +1,19 @@
 import { ipcMain } from "electron";
 import { IpcChannel } from "@ride/contracts";
-import { ryzenService } from "../services/ryzen";
+import { getRyzenService } from "../services/ryzen";
 
 export function registerRyzenHandlers(): void {
-  ipcMain.handle(IpcChannel.ryzen.getStatus, async () => ryzenService.getStatus());
+  const service = getRyzenService();
+  
+  ipcMain.handle(IpcChannel.ryzen.getStatus, async () => service.getStatus());
 
-  ipcMain.handle(IpcChannel.ryzen.start, async () => ryzenService.start());
+  ipcMain.handle(IpcChannel.ryzen.start, async () => service.start());
 
-  ipcMain.handle(IpcChannel.ryzen.stop, async () => ryzenService.stop());
+  ipcMain.handle(IpcChannel.ryzen.stop, async () => service.stop());
 
-  ipcMain.handle(IpcChannel.ryzen.restart, async () => ryzenService.restart());
+  ipcMain.handle(IpcChannel.ryzen.restart, async () => service.restart());
 
-  ipcMain.handle(IpcChannel.ryzen.ensureRunning, async () => ryzenService.ensureRunning());
+  ipcMain.handle(IpcChannel.ryzen.ensureRunning, async () => service.ensureRunning());
 
   ipcMain.handle(IpcChannel.ryzen.getModelPath, async () => {
     const settings = (await import("../services/settings")).settingsManager.get();
@@ -33,7 +35,7 @@ export function registerRyzenHandlers(): void {
 
   // RYZEN model management
   ipcMain.handle(IpcChannel.ryzen.downloadModel, async (_e, onProgress) => {
-    return ryzenService.downloadModel((progress, total) => {
+    return service.downloadModel((progress, total) => {
       const mainWindow = (globalThis as any).mainWindow;
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IpcChannel.ryzen.downloadProgress, { progress, total });
@@ -41,19 +43,19 @@ export function registerRyzenHandlers(): void {
     });
   });
 
-  ipcMain.handle(IpcChannel.ryzen.isModelInstalled, async () => ryzenService.isModelInstalled());
+  ipcMain.handle(IpcChannel.ryzen.isModelInstalled, async () => service.isModelInstalled());
 
-  ipcMain.handle(IpcChannel.ryzen.deleteModel, async () => ryzenService.deleteModel());
+  ipcMain.handle(IpcChannel.ryzen.deleteModel, async () => service.deleteModel());
 
   // Forward status changes to renderer
-  ryzenService.on("statusChanged", (status) => {
+  service.on("statusChanged", (status) => {
     const mainWindow = (globalThis as any).mainWindow;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IpcChannel.ryzen.statusChanged, status);
     }
   });
 
-  ryzenService.on("downloadProgress", (progress) => {
+  service.on("downloadProgress", (progress) => {
     const mainWindow = (globalThis as any).mainWindow;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IpcChannel.ryzen.downloadProgress, progress);
