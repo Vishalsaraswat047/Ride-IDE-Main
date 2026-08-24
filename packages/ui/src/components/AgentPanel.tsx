@@ -55,7 +55,11 @@ export interface ChatMessage {
   toolCalls?: Array<{ id: string; name: string; args?: Record<string, unknown> }>;
   toolCallIndexes?: number[];
   model?: string;
-  metadata?: Record<string, unknown>;
+  metadata?: {
+    tokens?: number;
+    cost?: number;
+    [key: string]: unknown;
+  };
   reaction?: "like" | "dislike" | null;
   isStreaming?: boolean;
 }
@@ -93,8 +97,13 @@ export interface AgentPanelProps {
   voice?: boolean;
   modelLabel?: string;
   steps?: ChatToolStep[];
-  onRegenerate?: (messageId?: string) => void;
-  onRetry?: (messageId?: string) => void;
+  onRegenerate?: (messageId: string) => void;
+  onRetry?: (messageId: string) => void;
+  onCopyMessage?: (messageId: string) => void;
+  onShareMessage?: (messageId: string) => void;
+  onEditMessage?: (messageId: string) => void;
+  onDeleteMessage?: (messageId: string) => void;
+  onReactMessage?: (messageId: string, reaction: "like" | "dislike" | null) => void;
   autoApprove?: boolean;
   onAutoApprove?: (value: boolean) => void;
   availableModels?: ModelInfo[];
@@ -103,11 +112,6 @@ export interface AgentPanelProps {
   onNewChat?: () => void;
   onSearchChats?: (query: string) => void;
   currentChatId?: string;
-  onCopyMessage?: (messageId: string) => void;
-  onShareMessage?: (messageId: string) => void;
-  onEditMessage?: (messageId: string) => void;
-  onDeleteMessage?: (messageId: string) => void;
-  onReactMessage?: (messageId: string, reaction: "like" | "dislike" | null) => void;
 }
 
 const AVATAR_COL = "w-10";
@@ -152,12 +156,13 @@ function AvatarBadge({ role, running = false, streaming = false }: {
   );
 }
 
-function ModelChip({ label, provider }: { label: string; provider?: string }) {
+function ModelChip({ label, provider }: { label: string; provider: string | undefined }) {
+  const providerStr = provider ?? "";
   return (
     <span className="inline-flex items-center gap-1 rounded-full border border-link/20 bg-link/5 px-2 py-0.5 text-[10px] font-medium text-link/90">
       <CircleDot className="h-2 w-2 shrink-0" />
       <span className="truncate" translate="no">{label}</span>
-      {provider && <span className="text-[9px] text-muted-foreground opacity-70">{provider}</span>}
+      {providerStr && <span className="text-[9px] text-muted-foreground opacity-70">{providerStr}</span>}
     </span>
   );
 }
@@ -166,22 +171,22 @@ function MessageActions({
   message,
   onRegenerate,
   onRetry,
-  onCopy,
-  onShare,
-  onDelete,
-  onEdit,
+  onCopyMessage,
+  onShareMessage,
+  onDeleteMessage,
+  onEditMessage,
   always,
 }: {
   message: ChatMessage;
-  onRegenerate?: (messageId?: string) => void;
-  onRetry?: (messageId?: string) => void;
-  onCopy?: (messageId?: string) => void;
-  onShare?: (messageId?: string) => void;
-  onDelete?: (messageId?: string) => void;
-  onEdit?: (messageId?: string) => void;
+  onRegenerate?: (messageId: string) => void;
+  onRetry?: (messageId: string) => void;
+  onCopyMessage?: (messageId: string) => void;
+  onShareMessage?: (messageId: string) => void;
+  onDeleteMessage?: (messageId: string) => void;
+  onEditMessage?: (messageId: string) => void;
   always?: boolean;
 }) {
-  const hasActions = onRegenerate || onRetry || onCopy || onShare || onDelete || onEdit;
+  const hasActions = onRegenerate || onRetry || onCopyMessage || onShareMessage || onDeleteMessage || onEditMessage;
   if (!hasActions) return null;
 
   return (
@@ -217,38 +222,38 @@ function MessageActions({
               Retry
             </DropdownMenu.Item>
           )}
-          {onCopy && (
+          {onCopyMessage && (
             <DropdownMenu.Item
-              onClick={() => onCopy(message.id)}
+              onClick={() => onCopyMessage(message.id)}
               className="flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-body outline-none hover:bg-canvas-soft hover:text-foreground ride-focus-ring"
             >
               <Copy className="h-3.5 w-3.5" />
               Copy
             </DropdownMenu.Item>
           )}
-          {onShare && (
+          {onShareMessage && (
             <DropdownMenu.Item
-              onClick={() => onShare(message.id)}
+              onClick={() => onShareMessage(message.id)}
               className="flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-body outline-none hover:bg-canvas-soft hover:text-foreground ride-focus-ring"
             >
               <Share2 className="h-3.5 w-3.5" />
               Share
             </DropdownMenu.Item>
           )}
-          {onEdit && (
+          {onEditMessage && (
             <DropdownMenu.Item
-              onClick={() => onEdit(message.id)}
+              onClick={() => onEditMessage(message.id)}
               className="flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-body outline-none hover:bg-canvas-soft hover:text-foreground ride-focus-ring"
             >
               <Edit className="h-3.5 w-3.5" />
               Edit
             </DropdownMenu.Item>
           )}
-          {onDelete && (
+          {onDeleteMessage && (
             <>
               <DropdownMenu.Separator className="my-1 border-hairline" />
               <DropdownMenu.Item
-                onClick={() => onDelete(message.id)}
+                onClick={() => onDeleteMessage(message.id)}
                 className="flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-error outline-none hover:bg-error/10 hover:text-error ride-focus-ring"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -268,7 +273,7 @@ function ReactionButtons({
   compact = false 
 }: { 
   message: ChatMessage; 
-  onReact?: (reaction: "like" | "dislike" | null) => void;
+  onReact?: (messageId: string, reaction: "like" | "dislike" | null) => void;
   compact?: boolean;
 }) {
   if (!onReact) return null;
@@ -278,7 +283,7 @@ function ReactionButtons({
       <Tooltip.Root>
         <Tooltip.Trigger asChild>
           <button
-            onClick={() => onReact(message.reaction === "like" ? null : "like")}
+            onClick={() => onReact(message.id, message.reaction === "like" ? null : "like")}
             aria-label={message.reaction === "like" ? "Remove like" : "Like"}
             className={cn(
               "flex h-7 w-7 items-center justify-center rounded-lg transition-colors ride-focus-ring",
@@ -301,7 +306,7 @@ function ReactionButtons({
       <Tooltip.Root>
         <Tooltip.Trigger asChild>
           <button
-            onClick={() => onReact(message.reaction === "dislike" ? null : "dislike")}
+            onClick={() => onReact(message.id, message.reaction === "dislike" ? null : "dislike")}
             aria-label={message.reaction === "dislike" ? "Remove dislike" : "Dislike"}
             className={cn(
               "flex h-7 w-7 items-center justify-center rounded-lg transition-colors ride-focus-ring",
@@ -357,6 +362,7 @@ function CodeBlock({
   };
 
   const status = filename && fileStatus ? fileStatus(filename) : null;
+  const statusForButton = status;
   const showCreateButton = filename && onCreateFile && (!status || status === "idle" || status === "error");
 
   return (
@@ -380,10 +386,10 @@ function CodeBlock({
                 <button
                   onClick={() => filename && onCreateFile?.(filename, code)}
                   className="flex h-7 items-center gap-1.5 rounded-lg bg-primary/10 px-3 text-sm font-medium text-primary hover:bg-primary/20 ride-focus-ring"
-                  disabled={status === "creating"}
+                  disabled={statusForButton === "creating"}
                 >
                   <FileText className="h-3.5 w-3.5" />
-                  <span>{status === "creating" ? "Creating..." : status === "created" ? "Created" : "Create File"}</span>
+                  <span>{statusForButton === "creating" ? "Creating..." : statusForButton === "created" ? "Created" : "Create File"}</span>
                 </button>
               </Tooltip.Trigger>
               <Tooltip.Portal>
@@ -591,8 +597,9 @@ function MessageBubble({
   hasStream,
   onRegenerate,
   onRetry,
-  onReact,
+  onReactMessage,
   onCopy,
+  onCopyMessage,
   onShare,
   onEdit,
   onDelete,
@@ -604,10 +611,14 @@ function MessageBubble({
   isLast: boolean;
   running: boolean;
   hasStream: boolean;
-  onRegenerate?: (messageId?: string) => void;
-  onRetry?: (messageId?: string) => void;
-  onReact?: (messageId: string, reaction: "like" | "dislike" | null) => void;
+  onRegenerate?: (messageId: string) => void;
+  onRetry?: (messageId: string) => void;
+  onReactMessage?: (messageId: string, reaction: "like" | "dislike" | null) => void;
   onCopy?: (messageId: string) => void;
+  onCopyMessage?: (messageId: string) => void;
+  onShareMessage?: (messageId: string) => void;
+  onEditMessage?: (messageId: string) => void;
+  onDeleteMessage?: (messageId: string) => void;
   onShare?: (messageId: string) => void;
   onEdit?: (messageId: string) => void;
   onDelete?: (messageId: string) => void;
@@ -634,7 +645,7 @@ function MessageBubble({
   }
 
   const handleReact = (reaction: "like" | "dislike" | null) => {
-    onReact?.(message.id, reaction);
+    onReactMessage?.(message.id, reaction);
   };
 
   const handleCopy = () => {
@@ -669,10 +680,10 @@ function MessageBubble({
             <span className="text-[10px] text-muted-foreground">{message.time}</span>
             <MessageActions
               message={message}
-              onCopy={handleCopy}
-              onShare={handleShare}
-              onDelete={onDelete}
-              onEdit={onEdit}
+              onCopyMessage={handleCopy}
+              onShareMessage={handleShare}
+              onDeleteMessage={onDelete}
+              onEditMessage={onEdit}
               always={isLast}
             />
           </div>
@@ -682,7 +693,7 @@ function MessageBubble({
   }
 
   return (
-    <motion.div
+<motion.div
       key={message.id}
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
@@ -693,16 +704,26 @@ function MessageBubble({
       <div className="min-w-0">
         <div className="mb-2 flex items-center gap-2 px-1">
           <span className="text-[11px] font-semibold tracking-wide text-body">RIDE</span>
-          {(message.model || modelLabel) && <ModelChip label={message.model || modelLabel} provider={message.metadata?.provider as string | undefined} />}
+{(message.model || modelLabel) && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-link/20 bg-link/5 px-2 py-0.5 text-[10px] font-medium text-link/90">
+                <CircleDot className="h-2 w-2 shrink-0" />
+                <span className="truncate" translate="no">{message.model || modelLabel}</span>
+                {((message.metadata as Record<string, unknown> | undefined)?.provider as string | undefined) && (
+                  <span className="text-[9px] text-muted-foreground opacity-70">
+                    {(message.metadata as Record<string, unknown> | undefined)?.provider as string}
+                  </span>
+                )}
+              </span>
+            )}
           {message.time && <span className="shrink-0 text-[10px] text-muted-foreground">{message.time}</span>}
           <MessageActions
             message={message}
             onRegenerate={onRegenerate}
             onRetry={onRetry}
-            onCopy={handleCopy}
-            onShare={handleShare}
-            onEdit={onEdit}
-            onDelete={onDelete}
+            onCopyMessage={handleCopy}
+            onShareMessage={handleShare}
+            onEditMessage={onEdit}
+            onDeleteMessage={onDelete}
             always={isLast && !running}
           />
         </div>
@@ -730,7 +751,7 @@ function MessageBubble({
             <div className="flex items-center gap-2">
               <ReactionButtons 
                 message={message} 
-                onReact={handleReact}
+                onReact={onReactMessage}
                 compact
               />
             </div>
@@ -1035,11 +1056,11 @@ export function AgentPanel({
                 hasStream={hasStream}
                 onRegenerate={onRegenerate}
                 onRetry={onRetry}
-                onReact={handleReact}
-                onCopy={handleCopy}
-                onShare={handleShare}
-                onEdit={handleEdit}
-                onDelete={handleDelete}
+                onReactMessage={handleReact}
+                onCopyMessage={handleCopy}
+                onShareMessage={handleShare}
+                onEditMessage={handleEdit}
+                onDeleteMessage={handleDelete}
                 onCreateFile={open}
                 fileStatus={fileStatus}
                 modelLabel={modelLabel}
