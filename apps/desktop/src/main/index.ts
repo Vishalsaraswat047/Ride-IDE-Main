@@ -35,6 +35,43 @@ import { ryzenService } from "./services/ryzen";
 
 const ICON_PATH = join(__dirname, "../../resources/icon.ico");
 
+// Global error handlers
+process.on("uncaughtException", (error) => {
+  console.error("[FATAL] Uncaught Exception:", error);
+  try {
+    const logPath = join(app.getPath("userData"), "crash.log");
+    const fs = require("fs");
+    fs.appendFileSync(logPath, `\n[${new Date().toISOString()}] UNCAUGHT EXCEPTION:\n${error.stack || error}\n`);
+  } catch {}
+});
+
+process.on("unhandledRejection", (reason, promise) => {
+  console.error("[FATAL] Unhandled Rejection at:", promise, "reason:", reason);
+  try {
+    const logPath = join(app.getPath("userData"), "crash.log");
+    const fs = require("fs");
+    fs.appendFileSync(logPath, `\n[${new Date().toISOString()}] UNHANDLED REJECTION:\n${reason}\n`);
+  } catch {}
+});
+
+app.on("render-process-gone", (event, webContents, details) => {
+  console.error("[FATAL] Render process gone:", details);
+  try {
+    const logPath = join(app.getPath("userData"), "crash.log");
+    const fs = require("fs");
+    fs.appendFileSync(logPath, `\n[${new Date().toISOString()}] RENDER PROCESS GONE:\n${JSON.stringify(details)}\n`);
+  } catch {}
+});
+
+app.on("child-process-gone", (event, details) => {
+  console.error("[FATAL] Child process gone:", details);
+  try {
+    const logPath = join(app.getPath("userData"), "crash.log");
+    const fs = require("fs");
+    fs.appendFileSync(logPath, `\n[${new Date().toISOString()}] CHILD PROCESS GONE:\n${JSON.stringify(details)}\n`);
+  } catch {}
+});
+
 // Set AppUserModelId BEFORE creating any windows - this ensures Windows
 // uses the correct icon and taskbar identity for RIDE
 app.setAppUserModelId("com.ride.app");
