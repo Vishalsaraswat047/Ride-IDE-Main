@@ -352,8 +352,26 @@ export function upsertConnection(args: {
   return id;
 }
 
+/** Spec §3 normalized connection statuses (frontend always shows these). */
+export function normalizeConnectionStatus(status: string): string {
+  switch (status) {
+    case "connected": return "CONNECTED";
+    case "expired": return "REAUTH_REQUIRED";
+    case "revoked": return "REVOKED";
+    case "error": return "ERROR";
+    case "unverified": return "CONNECTED";
+    default: return "NOT_CONNECTED";
+  }
+}
+
 /** Public/sanitized view of a connection — never includes token material. */
 export function publicConnection(conn: Row, webhookUrl?: string) {
+  let isDefault = false;
+  try {
+    isDefault = (JSON.parse(String(conn.metadata ?? "{}")) as Record<string, unknown>).isDefault === true;
+  } catch {
+    isDefault = false;
+  }
   return {
     id: String(conn.id),
     provider: String(conn.provider),
@@ -361,6 +379,9 @@ export function publicConnection(conn: Row, webhookUrl?: string) {
     accountLabel: String(conn.account_label ?? ""),
     mode: String(conn.mode),
     status: String(conn.status),
+    statusNormalized: normalizeConnectionStatus(String(conn.status)),
+    verified: typeof conn.last_verified_at === "number",
+    isDefault,
     scopes: String(conn.scopes ?? ""),
     expiresAt: typeof conn.expires_at === "number" ? conn.expires_at : null,
     lastVerifiedAt: typeof conn.last_verified_at === "number" ? conn.last_verified_at : null,
@@ -383,13 +404,39 @@ export function listConnections(userId: string): Row[] {
   return db.prepare("SELECT * FROM connect_connections WHERE user_id = ? ORDER BY provider, account_label").all(userId) as Row[];
 }
 
-/** Find a user's connection for a provider (first/explicit account). */
+/** Find a user's connection for a provider (explicit id, else the user's
+ * default account for that provider, else the oldest connection). */
 export function findConnection(userId: string, provider: string, connectionId?: string): Row | null {
   if (connectionId) return getConnectionForUser(userId, connectionId);
   const row = db
-    .prepare("SELECT * FROM connect_connections WHERE user_id = ? AND provider = ? ORDER BY created_at ASC LIMIT 1")
+    .prepare(
+      `SELECT * FROM connect_connections WHERE user_id = ? AND provider = ?
+       ORDER BY CASE WHEN metadata LIKE '%"isDefault":true%' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`,
+    )
     .get(userId, provider) as Row | undefined;
   return row ?? null;
+}
+
+/** Mark a connection as the default account for its provider (multi-account
+ * selection, spec §3). Clears the flag on the user's other accounts there. */
+export function setDefaultConnection(userId: string, connectionId: string): Row | null {
+  const target = getConnectionForUser(userId, connectionId);
+  if (!target) return null;
+  const siblings = db
+    .prepare("SELECT * FROM connect_connections WHERE user_id = ? AND provider = ?")
+    .all(userId, String(target.provider)) as Row[];
+  for (const row of siblings) {
+    let meta: Record<string, unknown> = {};
+    try {
+      meta = JSON.parse(String(row.metadata ?? "{}")) as Record<string, unknown>;
+    } catch {
+      meta = {};
+    }
+    meta.isDefault = String(row.id) === connectionId;
+    db.prepare("UPDATE connect_connections SET metadata = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(meta), now(), String(row.id));
+  }
+  audit(userId, String(target.provider), connectionId, "connection.default_set");
+  return getConnectionForUser(userId, connectionId);
 }
 
 export async function revokeConnection(userId: string, connectionId: string): Promise<boolean> {

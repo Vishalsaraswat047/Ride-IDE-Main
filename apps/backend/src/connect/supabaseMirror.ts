@@ -148,6 +148,34 @@ export async function mirrorAudit(args: {
   }
 }
 
+export async function mirrorExecutedLog(args: {
+  userId: string;
+  provider: string;
+  actionId: string;
+  statusCode: number;
+  errorKind: string;
+  latencyMs: number;
+}): Promise<void> {
+  if (!mirrorEnabled()) return;
+  try {
+    const userUuid = await resolveSupabaseUserId(args.userId);
+    await sbRest("connect_execution_logs", "", {
+      method: "POST",
+      prefer: "return=minimal",
+      body: {
+        user_id: userUuid,
+        provider: args.provider,
+        action_id: args.actionId,
+        status_code: args.statusCode,
+        normalized_error: args.errorKind,
+        latency_ms: args.latencyMs,
+      },
+    });
+  } catch (e) {
+    warnOnce("execution-logs", e);
+  }
+}
+
 export async function mirrorEvent(args: {
   userId: string;
   provider: string;

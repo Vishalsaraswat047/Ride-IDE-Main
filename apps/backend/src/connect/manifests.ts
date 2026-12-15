@@ -322,10 +322,17 @@ function inputSchemaFor(path: string, method: string): Record<string, unknown> {
 export interface ConnectorManifest {
   app_id: string;
   name: string;
+  description: string;
   category: string;
   target_category: string;
   version: string;
   status: ManifestStatus;
+  maturity: { level: number; label: string };
+  website: string;
+  documentation_url: string;
+  icon_asset: string;
+  platforms: string[];
+  capabilities: { actions: boolean; triggers: boolean; webhooks: boolean; search: boolean; files: boolean };
   authentication: {
     type: string;
     provider: string;
@@ -348,15 +355,84 @@ export interface ConnectorManifest {
   webhook: string | null;
 }
 
+const PROVIDER_META: Record<string, { description: string; website: string; docs: string }> = {
+  github: { description: "Repositories, issues and pull requests for the connected GitHub account.", website: "https://github.com", docs: "https://docs.github.com" },
+  gmail: { description: "Search, read, send and organize mail in the connected Gmail account.", website: "https://mail.google.com", docs: "https://developers.google.com/gmail/api" },
+  google_drive: { description: "Find, read and organize files in the connected Google Drive account.", website: "https://drive.google.com", docs: "https://developers.google.com/drive/api/v3" },
+  google_calendar: { description: "List and manage events on the connected Google Calendar.", website: "https://calendar.google.com", docs: "https://developers.google.com/calendar/api/v3" },
+  google_sheets: { description: "Read and append rows in connected Google Sheets spreadsheets.", website: "https://sheets.google.com", docs: "https://developers.google.com/sheets/api" },
+  slack: { description: "Read channels and post messages in the connected Slack workspace.", website: "https://slack.com", docs: "https://api.slack.com" },
+  notion: { description: "Search and read pages/databases in the connected Notion workspace.", website: "https://www.notion.so", docs: "https://developers.notion.com" },
+  discord: { description: "List servers/channels and post messages as the connected Discord bot.", website: "https://discord.com", docs: "https://discord.com/developers/docs" },
+  telegram: { description: "Send messages and read updates for a Telegram bot you control.", website: "https://telegram.org", docs: "https://core.telegram.org/bots/api" },
+  microsoft_graph: { description: "Mail, calendar and files in the connected Microsoft 365 account.", website: "https://www.microsoft.com/microsoft-365", docs: "https://learn.microsoft.com/en-us/graph/api/overview-index" },
+  spotify: { description: "Read profile/playlists and control playback on the connected Spotify account.", website: "https://www.spotify.com", docs: "https://developer.spotify.com/documentation/web-api" },
+  openai: { description: "List models and run chat completions with your OpenAI API key.", website: "https://openai.com", docs: "https://platform.openai.com/docs" },
+  anthropic: { description: "List models and create messages with your Anthropic API key.", website: "https://www.anthropic.com", docs: "https://docs.anthropic.com" },
+  linear: { description: "Run GraphQL against the connected Linear workspace with a personal API key.", website: "https://linear.app", docs: "https://developers.linear.app" },
+  airtable: { description: "List and create records in connected Airtable bases.", website: "https://www.airtable.com", docs: "https://airtable.com/developers/web/api/introduction" },
+  stripe: { description: "List customers/charges and create billing objects with a Stripe key.", website: "https://stripe.com", docs: "https://docs.stripe.com/api" },
+  resend: { description: "Send transactional email and list domains with a Resend API key.", website: "https://resend.com", docs: "https://resend.com/docs" },
+  todoist: { description: "List and create tasks in the connected Todoist account.", website: "https://todoist.com", docs: "https://developer.todoist.com/rest/v2" },
+};
+
+/** AI-consumption descriptions for key actions (spec §6: what it does,
+ * when to use it, limitations, side effects). Others get a generated
+ * template naming method + side-effect profile. */
+const ACTION_DESCRIPTIONS: Record<string, string> = {
+  "gmail.list_messages": "Search emails in the connected Gmail account using Gmail query syntax (from:, subject:, after:, has:attachment). Returns message IDs and thread IDs. Use this when the user asks to find, locate, or search emails — for example the latest invoice. Optional parameters: q, maxResults, labelIds, pageToken.",
+  "gmail.get_message": "Read one Gmail message by id, including headers, snippet, labels and payload. Use after search to inspect a specific email or extract its attachment IDs.",
+  "gmail.send_message": "Send an email through the connected Gmail account. Provide raw (RFC822 base64url) or to/subject/body — the executor encodes the raw form. Side effect: sends mail as the user; confirm with the user when the content is consequential.",
+  "gmail.create_draft": "Create a Gmail draft (never sends). Provide raw or to/subject/body. Use when the user wants a draft prepared for review.",
+  "google_drive.list_files": "List files in the connected Google Drive account. Optional Drive query in q (for example \"name contains 'invoice'\"). Returns file id, name, mimeType and modified time.",
+  "google_drive.search_files": "Search Google Drive files by name/content using the Drive query syntax in q. Returns matching file metadata.",
+  "google_calendar.list_events": "List upcoming events from the connected primary calendar. Optional timeMin/timeMax (RFC3339), maxResults and q search. Use to answer availability questions.",
+  "google_calendar.create_event": "Create an event on the connected Google Calendar. Requires summary plus start/end (dateTime or date). Optional description and attendees. Side effect: creates a calendar event.",
+  "slack.list_channels": "List channels visible to the connected Slack bot/user. Returns channel ids needed by post/history actions.",
+  "slack.post_message": "Post a message to a Slack channel. Requires channel id and text. Side effect: publishes to the workspace; confirm first when the message is consequential.",
+  "github.list_issues": "List issues for a repository (owner and repo required). Optional state=open|closed and per_page. Use to triage repository work.",
+  "github.create_issue": "Create a GitHub issue in owner/repo. Requires title; body optional. Side effect: files a public issue — confirm with the user first.",
+  "notion.search": "Search the connected Notion workspace by title query. Returns matching page and database objects with ids.",
+  "microsoft_graph.send_mail": "Send mail through the connected Microsoft 365 account. Provide message with subject, toRecipients and body. Side effect: sends mail as the user.",
+  "spotify.play": "Start or resume Spotify playback on the user's active device.",
+  "stripe.create_customer": "Create a Stripe customer (form-encoded fields: email, name, description). Side effect: creates a billing record.",
+};
+
+function riskFor(actionId: string, method: string): { risk_level: string; approval_policy: string; requires_approval: boolean } {
+  if (method === "GET") return { risk_level: "low", approval_policy: "never", requires_approval: false };
+  if (/delete|trash|close_task/i.test(actionId)) return { risk_level: "high", approval_policy: "always", requires_approval: true };
+  return { risk_level: "medium", approval_policy: "configurable", requires_approval: false };
+}
+
+export const NORMALIZED_ERRORS = [
+  "AUTH_EXPIRED", "AUTH_INVALID", "PERMISSION_DENIED", "RESOURCE_NOT_FOUND",
+  "VALIDATION_ERROR", "RATE_LIMITED", "PROVIDER_UNAVAILABLE", "NETWORK_ERROR",
+  "APPROVAL_REQUIRED", "UNSUPPORTED_ACTION", "NOT_CONNECTED",
+] as const;
+
 function buildManifest(provider: ConnectProviderDef, entry: CatalogEntry): ConnectorManifest {
   const isOauth = provider.auth === "oauth";
+  const meta = PROVIDER_META[provider.id] ?? { description: provider.name, website: "", docs: "" };
   return {
     app_id: provider.id,
     name: provider.name,
+    description: meta.description,
     category: provider.category,
     target_category: entry.targetCategory,
     version: "1.0.0",
     status: "implemented",
+    maturity: { level: 3, label: "Basic Integration" },
+    website: meta.website,
+    documentation_url: meta.docs,
+    icon_asset: `app-logos/${provider.id}.png`,
+    platforms: ["web", "desktop", "android"],
+    capabilities: {
+      actions: true,
+      triggers: entry.triggers.length > 0,
+      webhooks: Boolean(provider.webhook),
+      search: entry.actions.some((a) => /search|list/i.test(a.id)),
+      files: provider.id === "google_drive" || provider.id === "gmail",
+    },
     authentication: {
       type: isOauth ? "oauth2" : provider.auth,
       provider: provider.id,
@@ -369,23 +445,41 @@ function buildManifest(provider: ConnectProviderDef, entry: CatalogEntry): Conne
       api_key_supported: !isOauth,
     },
     api: { base_url: entry.baseUrl },
-    actions: entry.actions.map((a) => ({
-      id: a.id,
-      name: a.name,
-      method: a.method,
-      path: a.path,
-      encoding: a.encoding ?? "json",
-      consequential: CONSEQUENTIAL_RE.test(a.id),
-      input_schema: inputSchemaFor(a.path, a.method),
-      output_schema: OUTPUT_SCHEMA_OVERRIDES[`${provider.id}.${a.id}`] ?? {
-        type: "object",
-        additionalProperties: true,
-        description: "Provider response passthrough; measured per-action schemas are added as connectors reach tested status.",
-      },
-      pagination: { supported: a.method === "GET" },
-      retry: { max_attempts: 3, backoff: "exponential", respect_retry_after: true },
-      rate_limit: { respect_retry_after: true },
-    })),
+    actions: entry.actions.map((a) => {
+      const risk = riskFor(a.id, a.method);
+      const requiredParams = [...a.path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1] as string);
+      return {
+        id: a.id,
+        qualified_id: `${provider.id}_${a.id}`,
+        name: a.name,
+        description:
+          ACTION_DESCRIPTIONS[`${provider.id}.${a.id}`] ??
+          `${a.name} via the ${provider.name} official API. ${
+            a.method === "GET"
+              ? "Read-only operation; no side effects."
+              : `Creates or modifies data in ${provider.name}; confirm with the user when consequential.`
+          } Required path parameters: ${requiredParams.length ? requiredParams.join(", ") : "none"}; other properties follow input_schema.`,
+        method: a.method,
+        path: a.path,
+        encoding: a.encoding ?? "json",
+        consequential: CONSEQUENTIAL_RE.test(a.id),
+        risk_level: risk.risk_level,
+        approval_policy: risk.approval_policy,
+        requires_approval: risk.requires_approval,
+        required_scopes: provider.scopes ?? "",
+        idempotency_supported: a.method === "GET" || a.method === "PUT" || a.method === "DELETE",
+        input_schema: inputSchemaFor(a.path, a.method),
+        output_schema: OUTPUT_SCHEMA_OVERRIDES[`${provider.id}.${a.id}`] ?? {
+          type: "object",
+          additionalProperties: true,
+          description: "Provider response passthrough; measured per-action schemas are added as connectors reach tested status.",
+        },
+        pagination: { supported: a.method === "GET" },
+        retry: { max_attempts: 3, backoff: "exponential", respect_retry_after: true },
+        rate_limit: { respect_retry_after: true },
+        error_mapping: [...NORMALIZED_ERRORS],
+      };
+    }),
     triggers: entry.triggers.map((t) => ({
       id: t.id,
       name: t.name,
