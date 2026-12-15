@@ -38,9 +38,12 @@ import {
   ProviderError,
   publicConnection,
   revokeConnection,
+  setDefaultConnection,
   upsertConnection,
   validAccessToken,
 } from "./service.js";
+import { getExecution, listExecutions, publicExecution } from "./executor.js";
+import { getAdapter } from "./adapters.js";
 import { allManifests, catalogTargets } from "./manifests.js";
 import { plannedCatalogPage, plannedCategoryCounts } from "./plannedCatalog.js";
 import {
@@ -179,6 +182,49 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     providers: publicProviderCatalog().length,
   }));
 
+  // ── Voice STT proxy (ElevenLabs; key lives only in server env) ───────────
+  app.get("/api/voice/status", async () => ({
+    ok: true,
+    provider: "elevenlabs",
+    configured: Boolean(String(process.env.ELEVENLABS_API_KEY ?? "").trim()),
+  }));
+
+  app.post("/api/voice/transcribe", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const apiKey = String(process.env.ELEVENLABS_API_KEY ?? "").trim();
+    if (!apiKey) return reply.code(503).send({ error: "elevenlabs_not_configured" });
+    const body = (req.body ?? {}) as { audioBase64?: string; mimeType?: string; languageCode?: string };
+    const b64 = String(body.audioBase64 ?? "");
+    if (!b64 || b64.length > 14_000_000) return reply.code(400).send({ error: "audioBase64 required (max ~10MB audio)" });
+    let bytes: Buffer;
+    try {
+      bytes = Buffer.from(b64, "base64");
+    } catch {
+      return reply.code(400).send({ error: "invalid audioBase64" });
+    }
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type: String(body.mimeType ?? "audio/mp4") }), "audio.m4a");
+    form.append("model_id", "scribe_v1");
+    const lang = String(body.languageCode ?? "").trim();
+    if (lang) form.append("language_code", lang.slice(0, 16));
+    let res: Response;
+    try {
+      res = await fetch("https://api.elevenlabs.io/v1/speech-to-text", {
+        method: "POST",
+        headers: { "xi-api-key": apiKey, Accept: "application/json" },
+        body: form,
+      });
+    } catch {
+      return reply.code(502).send({ error: "elevenlabs_unreachable" });
+    }
+    const data = (await res.json().catch(() => ({}))) as { text?: string; language_code?: string; detail?: unknown };
+    if (!res.ok) {
+      return reply.code(502).send({ error: `elevenlabs_http_${res.status}` });
+    }
+    return { ok: true, provider: "elevenlabs", text: String(data.text ?? ""), language: data.language_code ?? null };
+  });
+
   app.get("/api/connect/providers", async () => ({ ok: true, providers: publicProviderCatalog() }));
 
   // Manifest-driven catalog (dynamic discovery for Brain/REA; the same
@@ -236,14 +282,14 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
   });
 
   // ── OAuth start ──────────────────────────────────────────────────────────
-  app.post("/api/connect/oauth/start", async (req, reply) => {
+  const oauthStartHandler = async (req: FastifyRequest, reply: import("fastify").FastifyReply) => {
     const user = await resolveUser(req);
     if (!user) return reply.code(401).send({ error: "Not authenticated" });
     const lim = authLimiter.check(`connect-start:${user.userId}`);
     if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
     if (!vaultReady()) return reply.code(503).send({ error: "Connect vault is not configured on the server (CONNECT_MASTER_KEY)" });
     const body = (req.body ?? {}) as { provider?: string; mode?: string; clientId?: string; clientSecret?: string; redirectUri?: string };
-    const provider = getProvider(String(body.provider ?? ""));
+    const provider = getProvider(String(body.provider ?? (req.params as { appId?: string })?.appId ?? ""));
     if (!provider) return reply.code(404).send({ error: `unknown provider ${String(body.provider ?? "")}` });
     if (provider.auth !== "oauth" || !provider.authorizeUrl || !provider.tokenUrl) {
       return reply.code(400).send({ error: `${provider.id} does not offer OAuth — use an API key/token connection instead` });
@@ -290,6 +336,16 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
       stateId: stateHash,
       expiresAt: stamp + STATE_TTL_MS,
     };
+  };
+  app.post("/api/connect/oauth/start", oauthStartHandler);
+  // Canonical alias (spec §13): POST /api/connectors/:appId/connect
+  app.post("/api/connectors/:appId/connect", oauthStartHandler);
+
+  // Provider callback under the canonical prefix: redirect to the primary
+  // handler preserving the provider's query (code/state/error).
+  app.get("/api/connectors/oauth/:provider/callback", async (req, reply) => {
+    const qs = new URLSearchParams(req.query as Record<string, string>).toString();
+    return reply.redirect(`/api/connect/oauth/callback${qs ? `?${qs}` : ""}`);
   });
 
   // ── OAuth callback (provider redirect target) ───────────────────────────
@@ -388,7 +444,7 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
   });
 
   // ── Connections ──────────────────────────────────────────────────────────
-  app.get("/api/connect/connections", async (req, reply) => {
+  const listConnectionsHandler = async (req: FastifyRequest, reply: import("fastify").FastifyReply) => {
     const user = await resolveUser(req);
     if (!user) return reply.code(401).send({ error: "Not authenticated" });
     const base = publicBase(req);
@@ -398,7 +454,9 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
       return publicConnection(conn, webhookUrl);
     });
     return { ok: true, connections };
-  });
+  };
+  app.get("/api/connect/connections", listConnectionsHandler);
+  app.get("/api/connectors/connections", listConnectionsHandler);
 
   app.post("/api/connect/connections", async (req, reply) => {
     const user = await resolveUser(req);
@@ -668,7 +726,7 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
   });
 
   // ── Gmail Watch / Drive push subscriptions + DLQ ────────────────────────
-  app.post("/api/connect/subscriptions", async (req, reply) => {
+  const createSubscriptionHandler = async (req: FastifyRequest, reply: import("fastify").FastifyReply) => {
     const user = await resolveUser(req);
     if (!user) return reply.code(401).send({ error: "Not authenticated" });
     const body = (req.body ?? {}) as { provider?: string; connectionId?: string; triggerId?: string };
@@ -687,7 +745,9 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     } catch (e) {
       return sendProviderError(reply, e);
     }
-  });
+  };
+  app.post("/api/connect/subscriptions", createSubscriptionHandler);
+  app.post("/api/connectors/triggers/subscribe", createSubscriptionHandler);
 
   app.get("/api/connect/subscriptions", async (req, reply) => {
     const user = await resolveUser(req);
@@ -733,8 +793,168 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     }
   });
 
+  // ── Canonical /api/connectors/* (spec §13 — same store/handlers) ─────────
+  app.get("/api/connectors/apps", async () => ({ ok: true, apps: allManifests() }));
+
+  app.get("/api/connectors/apps/:appId", async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const manifest = allManifests().find((m) => m.app_id === appId);
+    if (!manifest) return reply.code(404).send({ errorKind: "RESOURCE_NOT_FOUND", error: `unknown app ${appId}` });
+    return { ok: true, app: manifest };
+  });
+
+  app.get("/api/connectors/apps/:appId/actions", async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const manifest = allManifests().find((m) => m.app_id === appId);
+    if (!manifest) return reply.code(404).send({ errorKind: "RESOURCE_NOT_FOUND", error: `unknown app ${appId}` });
+    return { ok: true, app_id: appId, actions: manifest.actions };
+  });
+
+  app.get("/api/connectors/apps/:appId/triggers", async (req, reply) => {
+    const { appId } = req.params as { appId: string };
+    const manifest = allManifests().find((m) => m.app_id === appId);
+    if (!manifest) return reply.code(404).send({ errorKind: "RESOURCE_NOT_FOUND", error: `unknown app ${appId}` });
+    return { ok: true, app_id: appId, triggers: getAdapter(appId).getTriggers() };
+  });
+
+  app.get("/api/connectors/actions/:actionId", async (req, reply) => {
+    const { actionId } = req.params as { actionId: string };
+    const q = req.query as { app?: string; app_id?: string };
+    let appId = q.app ?? q.app_id ?? "";
+    let bare = actionId;
+    const dot = actionId.indexOf(".");
+    if (!appId && dot > 0) {
+      const prefix = actionId.slice(0, dot);
+      if (allManifests().some((m) => m.app_id === prefix)) appId = prefix;
+    }
+    if (!appId) return reply.code(400).send({ errorKind: "VALIDATION_ERROR", error: "pass ?app=<app_id> or use <app>.<action> ids" });
+    const manifest = allManifests().find((m) => m.app_id === appId);
+    const action = manifest?.actions.find((a) => a.id === bare || a.qualified_id === bare || `${appId}.${a.id}` === actionId);
+    if (!manifest || !action) return reply.code(404).send({ errorKind: "UNSUPPORTED_ACTION", error: `unknown action ${actionId} for ${appId}` });
+    return { ok: true, app_id: appId, action };
+  });
+
+  app.post("/api/connectors/execute", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = (req.body ?? {}) as {
+      app_id?: string; appId?: string; provider?: string;
+      action_id?: string; actionId?: string;
+      connection_id?: string; connectionId?: string;
+      input?: Record<string, unknown>; params?: Record<string, unknown>;
+      idempotency_key?: string; idempotencyKey?: string;
+      approved?: boolean;
+    };
+    const appId = String(body.app_id ?? body.appId ?? body.provider ?? "");
+    const actionId = String(body.action_id ?? body.actionId ?? "");
+    if (!appId || !actionId) return reply.code(400).send({ errorKind: "VALIDATION_ERROR", error: "Provide app_id and action_id" });
+    const result = await getAdapter(appId).executeAction({
+      userId: user.userId,
+      appId,
+      actionId,
+      connectionId: body.connection_id ?? body.connectionId,
+      input: body.input ?? body.params ?? {},
+      idempotencyKey: body.idempotency_key ?? body.idempotencyKey,
+      approved: body.approved === true,
+    });
+    return result;
+  });
+
+  app.get("/api/connectors/executions", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const q = req.query as { provider?: string; app_id?: string; limit?: string };
+    const rows = listExecutions(user.userId, { provider: q.provider ?? q.app_id, limit: Number(q.limit ?? 50) || 50 });
+    return { ok: true, executions: rows.map(publicExecution) };
+  });
+
+  app.get("/api/connectors/executions/:executionId", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const { executionId } = req.params as { executionId: string };
+    const row = getExecution(user.userId, executionId);
+    if (!row) return reply.code(404).send({ errorKind: "RESOURCE_NOT_FOUND", error: "execution not found" });
+    return { ok: true, execution: publicExecution(row) };
+  });
+
+  app.get("/api/connectors/connections/:connectionId", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const { connectionId } = req.params as { connectionId: string };
+    const conn = getConnectionForUser(user.userId, connectionId);
+    if (!conn) return reply.code(404).send({ error: "connection not found" });
+    const provider = getProvider(String(conn.provider));
+    const webhookUrl = provider?.webhook ? `${publicBase(req)}/api/connect/webhooks/${conn.provider}/${conn.id}` : undefined;
+    return { ok: true, connection: publicConnection(conn, webhookUrl) };
+  });
+
+  const setDefaultHandler = async (req: FastifyRequest, reply: import("fastify").FastifyReply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const params = req.params as { id?: string; connectionId?: string };
+    const updated = setDefaultConnection(user.userId, String(params.connectionId ?? params.id ?? ""));
+    if (!updated) return reply.code(404).send({ error: "connection not found" });
+    return { ok: true, connection: publicConnection(updated) };
+  };
+  app.post("/api/connect/connections/:id/set-default", setDefaultHandler);
+  app.post("/api/connectors/connections/:connectionId/set-default", setDefaultHandler);
+
+  app.post("/api/connectors/connections/:connectionId/refresh", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const { connectionId } = req.params as { connectionId: string };
+    const conn = getConnectionForUser(user.userId, connectionId);
+    if (!conn) return reply.code(404).send({ error: "connection not found" });
+    try {
+      await getAdapter(String(conn.provider)).refreshCredentials(conn);
+      const fresh = getConnectionForUser(user.userId, connectionId);
+      return { ok: true, connection: fresh ? publicConnection(fresh) : null };
+    } catch (e) {
+      return sendProviderError(reply, e);
+    }
+  });
+
+  app.post("/api/connectors/connections/:connectionId/test", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const { connectionId } = req.params as { connectionId: string };
+    const conn = getConnectionForUser(user.userId, connectionId);
+    if (!conn) return reply.code(404).send({ error: "connection not found" });
+    try {
+      const tested = await getAdapter(String(conn.provider)).testConnection(conn);
+      const stamp = now();
+      db.prepare("UPDATE connect_connections SET status = 'connected', last_verified_at = ?, updated_at = ? WHERE id = ?").run(stamp, stamp, connectionId);
+      const fresh = getConnectionForUser(user.userId, connectionId);
+      return { ok: true, accountId: tested.accountId, accountLabel: tested.label, connection: fresh ? publicConnection(fresh) : null };
+    } catch (e) {
+      if (e instanceof ProviderError) {
+        db.prepare("UPDATE connect_connections SET status = 'error', updated_at = ? WHERE id = ?").run(now(), connectionId);
+        return reply.code(401).send({ error: e.message, errorKind: e.kind === "invalid-grant" ? "AUTH_EXPIRED" : "AUTH_INVALID" });
+      }
+      return sendProviderError(reply, e);
+    }
+  });
+
+  app.post("/api/connectors/connections/:connectionId/disconnect", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const { connectionId } = req.params as { connectionId: string };
+    const done = await revokeConnection(user.userId, connectionId);
+    if (!done) return reply.code(404).send({ error: "connection not found" });
+    return { ok: true };
+  });
+
+  app.post("/api/connectors/triggers/:subscriptionId/unsubscribe", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const { subscriptionId } = req.params as { subscriptionId: string };
+    const done = await deleteSubscription(user.userId, subscriptionId);
+    if (!done) return reply.code(404).send({ error: "subscription not found" });
+    return { ok: true };
+  });
+
   // ── Webhook ingress (signed by the provider, no user auth) ──────────────
-  app.post("/api/connect/webhooks/:provider/:id", async (req, reply) => {
+  const webhookHandler = async (req: FastifyRequest, reply: any) => {
     const { provider: providerId, id } = req.params as { provider: string; id: string };
     const provider = getProvider(providerId);
     if (!provider?.webhook) return reply.code(404).send({ error: "webhooks not supported for this provider" });
@@ -805,7 +1025,9 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
       signatureOk: true,
     });
     return reply.code(202).send({ ok: true, eventId: Number(info.lastInsertRowid) });
-  });
+  };
+  app.post("/api/connect/webhooks/:provider/:id", webhookHandler);
+  app.post("/api/connectors/webhooks/:provider/:id", webhookHandler);
 }
 
 export { redactSecrets };
