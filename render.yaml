@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: openslash-backend
+    plan: free
+    runtime: node
+    rootDir: .
+    buildCommand: pnpm install --no-frozen-lockfile && pnpm --filter @ride/contracts build && pnpm --filter @ride/creative build && pnpm --filter @ride/backend build
+    startCommand: node apps/backend/dist/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: RIDE_JWT_SECRET
+        sync: false
+      - key: CONNECT_MASTER_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CONNECT_PUBLIC_URL
+        sync: false
+      - key: CONNECT_SUCCESS_REDIRECT
+        value: openslash://auth

@@ -46,12 +46,22 @@ class LocalHosting implements DeployTarget {
   start(): void {
     if (this.server) return;
     void mkdir(this.rootDir, { recursive: true });
-    const port = Number(process.env.RIDE_HOSTING_PORT ?? 8788);
+    // The hosting port defaults to "API port + 1" so a second instance never
+    // collides with the default 8788 of another instance.
+    const apiPort = Number(process.env.RIDE_PORT ?? 8787);
+    const port = Number(process.env.RIDE_HOSTING_PORT ?? apiPort + 1);
     this.server = createServer((req, res) => {
       void this.serve(req, res).catch(() => {
         res.statusCode = 500;
         res.end("RIDE hosting error");
       });
+    });
+    // A busy hosting port must never take the API server down with it.
+    this.server.on("error", (err) => {
+      console.error(
+        `[hosting] local hosting server could not start on port ${port}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      this.server = null;
     });
     this.server.listen(port);
   }

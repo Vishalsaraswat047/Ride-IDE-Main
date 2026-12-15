@@ -1,6 +1,29 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 
-const JWT_SECRET = process.env.RIDE_JWT_SECRET ?? "ride-dev-secret-change-me";
+const DEV_SECRET = "ride-dev-secret-change-me";
+
+/**
+ * Signing secret for user tokens.
+ *
+ * The built-in development secret is public knowledge, so it must never be
+ * used in production: anyone could forge a token for any account (including
+ * admins). Production startup therefore fails closed until a unique secret is
+ * configured.
+ */
+const JWT_SECRET = (() => {
+  const configured = (process.env.RIDE_JWT_SECRET ?? "").trim();
+  if (configured && configured !== DEV_SECRET) return configured;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "RIDE_JWT_SECRET must be set to a unique random value in production (e.g. openssl rand -hex 32).",
+    );
+  }
+  console.warn(
+    "[security] RIDE_JWT_SECRET is not set — using the public development secret. Never run production without it.",
+  );
+  return DEV_SECRET;
+})();
+
 const TOKEN_TTL_S = 60 * 60 * 24 * 7;
 
 export interface Claims {

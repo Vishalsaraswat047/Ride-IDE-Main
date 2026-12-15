@@ -6,7 +6,9 @@ function computeTax(amountMinor: number): number {
   return Math.round(amountMinor * GST_RATE);
 }
 
-export type PlanKind = "student" | "developer" | "team" | "agency" | "enterprise";
+export type PlanKind =
+  | "basic" | "starter" | "pro" | "power"
+  | "student" | "developer" | "team" | "agency" | "enterprise";
 
 export interface PlanPrice {
   /** Minor units: paise (INR) or cents (USD). */
@@ -25,101 +27,147 @@ export interface Plan {
   /** What the plan gates — project shipping (export/production) or workspace access. */
   price: PlanPrice;
   features: string[];
+  /** Monthly task credits included in the plan. */
+  credits?: number;
+  highlight?: boolean;
 }
 
 /**
- * RIDE pricing ladder:
- *   Student  → ₹49/project  (verified university students)
- *   Developer→ ₹99/project IN · $2/project intl
- *   Team     → ₹399/seat/mo IN · $5/seat/mo intl (min 2 seats)
- *   Agency   → ₹4,999/mo IN · $59/mo intl (up to 10 members, extra seats)
- *   Enterprise→ custom
+ * RIDE pricing ladder — 2026 task-based credits (mirrors packages/pricing).
  *
- * Everything is built for free — you pay only when shipping a project to
- * production/export, or per seat/month on shared workspaces.
+ *   Basic   → Free          · 100 credits / month
+ *   Starter → ₹299 / $7.99  · 1,000 credits / month
+ *   Pro     → ₹799 / $19.99 · 3,500 credits / month
+ *   Power   → ₹1,999 / $39.99 · 10,000 credits / month
+ *
+ * Chat is free. Credits are charged once per task, never per model call.
+ * Verified Indian students get a 30-day Power trial, then must pick a plan.
  */
 export const PLANS: readonly Plan[] = [
   {
-    kind: "student",
-    name: "RIDE Student",
-    tagline: "For verified university/college students. Full RIDE, half the shipping price.",
-    price: { inPaise: 4900, intlMinor: 100, currencyIn: "INR", currencyIntl: "USD", period: "project" },
+    kind: "basic",
+    name: "Basic",
+    tagline: "Free · chat + 100 task credits / month",
+    credits: 100,
+    price: { inPaise: 0, intlMinor: 0, currencyIn: "INR", currencyIntl: "USD", period: "month" },
     features: [
-      "AI coding agent",
-      "Unlimited project creation",
-      "Free templates",
-      "Full IDE + preview",
-      "*.ride.in shareable previews",
-      "AI-assisted development",
-      "No AI-token charges, no subscription",
-      "Pay ₹49 per project when shipping",
+      "Free chat",
+      "Computer control, browser and files",
+      "Basic desktop automation",
+      "Basic models and skills",
+      "100 task credits / month",
     ],
   },
   {
-    kind: "developer",
-    name: "Individual Developer",
-    tagline: "Build for free. Pay ₹99/project (or $2) only when taking a project to production.",
-    price: { inPaise: 9900, intlMinor: 200, currencyIn: "INR", currencyIntl: "USD", period: "project" },
+    kind: "starter",
+    name: "Starter",
+    tagline: "₹299 / month · $7.99 intl · everyday automation",
+    credits: 1000,
+    price: { inPaise: 29900, intlMinor: 799, currencyIn: "INR", currencyIntl: "USD", period: "month" },
     features: [
-      "Everything in Student",
-      "Pay per shipped project",
-      "No subscription, no token packages",
+      "Everything in Basic",
+      "Everyday coding",
+      "Browser tasks",
+      "Email workflows",
+      "Light automation",
+      "1,000 task credits / month",
+    ],
+  },
+  {
+    kind: "pro",
+    name: "Pro",
+    tagline: "₹799 / month · $19.99 intl · most popular",
+    credits: 3500,
+    highlight: true,
+    price: { inPaise: 79900, intlMinor: 1999, currencyIn: "INR", currencyIntl: "USD", period: "month" },
+    features: [
+      "Everything in Starter",
+      "Advanced coding and reasoning",
+      "Long-running tasks",
+      "Multi-app workflows",
+      "Website and app creation",
+      "Advanced verification",
+      "3,500 task credits / month",
+    ],
+  },
+  {
+    kind: "power",
+    name: "Power",
+    tagline: "₹1,999 / month · $39.99 intl · 1 month free for students",
+    credits: 10000,
+    price: { inPaise: 199900, intlMinor: 3999, currencyIn: "INR", currencyIntl: "USD", period: "month" },
+    features: [
+      "Everything in Pro",
+      "High-capability models",
+      "Multi-agent execution",
+      "Parallel tasks",
+      "Large projects and deep research",
+      "Advanced computer automation",
+      "10,000 task credits / month",
     ],
   },
   {
     kind: "team",
     name: "Team",
-    tagline: "Shared workspace for small teams — humans and AI agents build together.",
-    price: { inPaise: 39900, intlMinor: 500, currencyIn: "INR", currencyIntl: "USD", period: "seat_month", minimumSeats: 2 },
+    tagline: "Shared workspace — ₹5,000–₹8,000 / month",
+    credits: 10000,
+    price: { inPaise: 500000, intlMinor: 29900, currencyIn: "INR", currencyIntl: "USD", period: "seat_month", minimumSeats: 1 },
     features: [
-      "Shared workspace + projects",
-      "Real-time collaboration + presence",
-      "Roles & permissions",
-      "Shared AI context + AI task delegation",
-      "Git/GitHub, branches + PRs, code review",
-      "Comments & mentions",
-      "Shared components/design system",
-      "Environment/secrets management",
-      "Deployment approval + rollback",
-      "Team project history",
-    ],
-  },
-  {
-    kind: "agency",
-    name: "Agency",
-    tagline: "For agencies building products for multiple clients.",
-    price: { inPaise: 499900, intlMinor: 5900, currencyIn: "INR", currencyIntl: "USD", period: "month" },
-    features: [
-      "Up to 10 members",
-      "Multiple client workspaces",
-      "Unlimited projects",
-      "Client collaboration + preview links",
-      "White-label options",
-      "Agency template + shared component library",
-      "Advanced permissions, project transfer, client handoff",
-      "Deployment management",
-      "Priority support",
-      "Additional seats: ₹399/seat or $5/seat",
+      "Everything in Power",
+      "Shared workspace, skills and project memory",
+      "Role-based permissions and admin console",
+      "Centralized billing and usage controls",
+      "Audit logs and SSO",
     ],
   },
   {
     kind: "enterprise",
     name: "Enterprise",
-    tagline: "Custom pricing for large teams, universities, companies and government.",
+    tagline: "Custom pricing for large teams, universities and companies.",
     price: { inPaise: 0, intlMinor: 0, currencyIn: "INR", currencyIntl: "USD", period: "custom" },
     features: [
-      "SSO/SAML, SCIM, advanced RBAC",
-      "Organization administration + audit logs",
-      "Security controls, private deployment, dedicated infrastructure",
-      "Custom integrations, SLA, priority support",
-      "Procurement/invoicing, custom AI/model deployment",
-      "Data residency options",
+      "On-premise / private cloud deployment",
+      "Private model infrastructure and registry",
+      "SSO/SAML, SCIM, RBAC, audit trails",
+      "Organization-wide policy engine",
+      "Dedicated compute, SLA, security reviews",
     ],
   },
 ];
 
+/**
+ * Retired plan ids still referenced by product SKUs and older subscriptions.
+ * They are not shown in the pricing ladder, but `priceFor` must keep working.
+ */
+const LEGACY_PLANS: readonly Plan[] = [
+  {
+    kind: "student",
+    name: "Student (legacy)",
+    tagline: "Retired — replaced by the 30-day Power trial.",
+    credits: 10000,
+    price: { inPaise: 0, intlMinor: 500, currencyIn: "INR", currencyIntl: "USD", period: "month" },
+    features: ["30-day Power trial for verified Indian students"],
+  },
+  {
+    kind: "developer",
+    name: "Developer (legacy)",
+    tagline: "Retired — renamed to Pro.",
+    credits: 3500,
+    price: { inPaise: 79900, intlMinor: 1999, currencyIn: "INR", currencyIntl: "USD", period: "month" },
+    features: ["Equivalent to Pro"],
+  },
+  {
+    kind: "agency",
+    name: "Agency",
+    tagline: "Multiple client workspaces, white-label, priority support.",
+    credits: 10000,
+    price: { inPaise: 99900, intlMinor: 2500, currencyIn: "INR", currencyIntl: "USD", period: "seat_month", minimumSeats: 1 },
+    features: ["Everything in Team", "Multiple client workspaces", "White-label", "Priority support"],
+  },
+];
+
 export function getPlan(kind: PlanKind): Plan {
-  const plan = PLANS.find((p) => p.kind === kind);
+  const plan = PLANS.find((p) => p.kind === kind) ?? LEGACY_PLANS.find((p) => p.kind === kind);
   if (!plan) throw new Error(`Unknown plan: ${kind}`);
   return plan;
 }
@@ -129,9 +177,9 @@ export interface PricedPlan extends Plan {
   currency: "INR" | "USD";
   symbol: string;
   taxMinor: number;
-  /** Human label: "₹49 / project" or "$2 / project". */
+  /** Human label: "₹299 / month". */
   display: string;
-  /** Invoice number prefix, e.g. "₹49" / "$2". */
+  /** Invoice number prefix, e.g. "₹299" / "$7.99". */
   short: string;
 }
 
@@ -172,7 +220,8 @@ export function teamSeatExamples(region: Region): Array<{ seats: number; label: 
   const intl = region === "intl";
   const seats = [2, 3, 5, 10, 20];
   return seats.map((n) => {
-    const per = intl ? 5 : 399;
+    const perPaise = intl ? 29900 : 500000;
+    const per = perPaise / 100;
     const total = per * n;
     const fmt = intl ? `$${total}` : `₹${total.toLocaleString("en-IN")}`;
     return { seats: n, label: fmt, total: `${fmt}/mo` };

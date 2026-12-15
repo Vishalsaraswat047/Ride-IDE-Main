@@ -4,12 +4,19 @@ import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
 import { db, Row, genId, now } from "./db.js";
 import { hashPassword, verifyPassword, signToken, verifyToken, authLimiter, type Claims } from "./security.js";
+import { supabaseUserFromAccessToken, mirrorProfile, mirrorDevice, supabaseUserIdByEmail, ensureSupabaseUser } from "./supabase.js";
 import { listProducts, getProduct, seedProducts, computeTax, pricingLadder, seatExamples } from "./catalog.js";
 import { regionFor, priceFor } from "./pricing.js";
 import {
-  seedInstitutions, listInstitutions, findInstitutionByEmail, sendStudentCode, verifyStudentCode,
-  verifyCampusCode, verifyWithStudentId, getStudentStatus, revokeStudentStatus, studentDaysRemaining, studentExpiresSoon,
+  seedInstitutions, listInstitutions, searchInstitutions, findInstitutionByEmail, sendStudentCode, verifyStudentCode,
+  verifyCampusCode, requestStudentIdVerification, requestManualVerification, getStudentStatus, revokeStudentStatus,
+  studentDaysRemaining, studentExpiresSoon, completeStudentSetup, saveComposioKey, clearComposioKey, STUDENT_TRIAL_DAYS,
 } from "./student.js";
+import {
+  getCreditBalance, estimateTaskCredits, spendTaskCredits, refundTaskCredits, grantCredits,
+  recordApiUsage, recentLedger, resolvePayer, duffelSubsidyAvailable, TASK_CREDIT_COSTS, DUFFEL_TRIAL_LIMITS,
+  type TaskType,
+} from "./credits.js";
 import {
   createTeam, getTeam, getTeamBySlug, listTeamsForUser, updateTeam, deleteTeam,
   listMembers, setMemberRole, suspendMember, reactivateMember, removeMember, transferOwnership,
@@ -36,6 +43,17 @@ import { getGateway, captureOrder, audit, handleWebhook, type MockGatewayLike } 
 import { hostingerService } from "./hostinger.js";
 import { validateAdminSession, revokeAllSessionsForAdmin, hasPermission, requireAdminPermission } from "./authz.js";
 import { validateSession, createSession, revokeAllSessionsForAdmin as revokeAllUserSessions } from "./session.js";
+import { resolveEntitlements, setUserPlan, ensureSubscription, type PlanId } from "./entitlement.js";
+import { getUsage, checkUsage, recordUsage, usageSummary, assertCanUse } from "./usage.js";
+import { recordTokenUsage, tokenUsageSummary, lifetimeTokenTotals } from "./tokenUsage.js";
+import { listFlags, getFlag, setFlag, flagsForUser, isFlagEnabledForUser } from "./featureFlags.js";
+import { registerSlashRoutes } from "./slash/slashRoutes.js";
+import { registerSlashRenderRoutes } from "./slash/slashRender.js";
+import { registerSlashRelay } from "./slash/slashRelay.js";
+import { registerBrowserRoutes } from "./browser.js";
+import { registerDuffelRoutes } from "./duffel.js";
+import { registerModelConfigRoutes } from "./modelConfig.js";
+import { registerConnectRoutes } from "./connect/routes.js";
 
 interface AuthUser extends Row {
   id: string;
@@ -66,6 +84,21 @@ export async function buildApp(): Promise<FastifyInstance> {
   seedInstitutions();
   localHosting.start();
 
+  // Slash Mobile: one account, shared tasks/threads, Link relay.
+  await registerSlashRoutes(app);
+  // Phone-side creative renders (video / deck / document / workbook).
+  await registerSlashRenderRoutes(app);
+  await registerSlashRelay(app);
+  // Slash Mobile: remote browser lane (Stagehand) for multi-step web tasks.
+  registerBrowserRoutes(app);
+  registerDuffelRoutes(app);
+  // Runtime model assignment: Slash Mobile polls this on every boot. Without
+  // it the phone silently used compiled-in model ids and ignored the panel.
+  await registerModelConfigRoutes(app);
+  // OpenSlash Connect broker: OAuth (PKCE, managed + BYO), encrypted token
+  // vault, connection lifecycle and signed webhook ingress.
+  await registerConnectRoutes(app);
+
   app.addHook("onRequest", async (req) => {
     const auth = req.headers.authorization;
     if (auth?.startsWith("Bearer ")) {
@@ -93,6 +126,69 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/health", async () => ({ ok: true, service: "ride-backend", at: now() }));
 
+  // ── Activity feed ingestion (desktop + mobile → Master Panel realtime) ──
+  // Auth: backend JWT (req.user from the onRequest hook) OR a Supabase access
+  // token (desktop/mobile cloud sign-in). Events land in activity_events;
+  // the Master Panel streams them live via SSE from the same database.
+  app.post("/api/activity", async (req, reply) => {
+    const lim = authLimiter.check(`activity:${req.ip ?? "anon"}`);
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = (req.body ?? {}) as { type?: string; detail?: string; source?: string; meta?: string };
+    const type = String(body.type ?? "").trim().slice(0, 40).toLowerCase();
+    if (!/^[a-z0-9_.-]+$/.test(type)) return reply.code(400).send({ error: "Provide a valid activity type" });
+    const detail = String(body.detail ?? "").slice(0, 300);
+    const meta = String(body.meta ?? "").slice(0, 1000);
+    const sources = ["desktop", "mobile", "web", "backend"];
+    const sourceRaw = String(body.source ?? "").trim().toLowerCase();
+    const source = sources.includes(sourceRaw) ? sourceRaw : "unknown";
+
+    let email = (req.user as AuthUser | undefined)?.email ?? "";
+    let userId = (req.user as AuthUser | undefined)?.id ?? null;
+    if (!email) {
+      const auth = req.headers.authorization;
+      const token = auth?.startsWith("Bearer ") ? auth.slice(7) : "";
+      if (token) {
+        const identity = await supabaseUserFromAccessToken(token).catch(() => null);
+        if (identity) {
+          email = identity.email;
+          userId = identity.id;
+        }
+      }
+    }
+    if (!email) return reply.code(401).send({ error: "Not authenticated" });
+
+    const info = db
+      .prepare("INSERT INTO activity_events (user_id, email, source, type, detail, meta, ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(userId, email, source, type, detail, meta, req.ip ?? "", now());
+    return { ok: true, id: Number(info.lastInsertRowid) };
+  });
+
+  // ── Feedback ─────────────────────────────────────────────────────────────
+  // Written to the same `feedback` table the Master Panel triages. Auth is
+  // optional (a signed-in user is attributed automatically); an email is
+  // always required so the panel can answer.
+  app.post("/api/feedback", async (req, reply) => {
+    const lim = authLimiter.check(`feedback:${req.user?.id ?? req.ip ?? "anon"}`);
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = req.body as { email?: string; category?: string; message?: string; priority?: string };
+    const email = String(body.email ?? req.user?.email ?? "").trim().toLowerCase();
+    const message = String(body.message ?? "").trim();
+    const category = String(body.category ?? "other").trim().toLowerCase();
+    const priority = String(body.priority ?? "medium").trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return reply.code(400).send({ error: "A valid email is required" });
+    if (message.length < 3) return reply.code(400).send({ error: "Message is required" });
+    if (message.length > 5000) return reply.code(400).send({ error: "Message is too long" });
+    const categories = ["bug", "feature", "ui", "ai", "deployment", "marketplace", "payment", "performance", "other"];
+    const priorities = ["low", "medium", "high", "urgent"];
+    const id = genId("fbk");
+    const stamp = now();
+    db.prepare(
+      "INSERT INTO feedback (id, user_id, email, category, message, priority, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+    ).run(id, req.user?.id ?? null, email, categories.includes(category) ? category : "other", message,
+      priorities.includes(priority) ? priority : "medium", stamp, stamp);
+    return { ok: true, id };
+  });
+
   // ── Auth ─────────────────────────────────────────────────────────────────
   app.post("/api/auth/register", async (req, reply) => {
     const lim = authLimiter.check(req.ip ?? "anon");
@@ -110,7 +206,15 @@ export async function buildApp(): Promise<FastifyInstance> {
     db.prepare(
       "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at) VALUES (?, ?, ?, ?, 'user', ?, ?)",
     ).run(id, email, hashPassword(password), String(body.displayName ?? email.split("@")[0] ?? "User"), stamp, stamp);
+    // ONE RIDE ACCOUNT SYSTEM: auto-create Basic subscription so every new account has an entitlement
+    db.prepare("INSERT OR IGNORE INTO subscriptions (id, user_id, plan, status, billing_cycle, current_period_start, current_period_end, created_at, updated_at) VALUES (?, ?, 'basic', 'active', 'monthly', ?, ?, ?, ?)")
+      .run(`sub-${id}`, id, stamp, stamp + 30*24*60*60*1000, stamp, stamp);
     audit(id, "auth.register", `email=${email}`);
+    // Create (or refresh) the Supabase identity for this account so every
+    // user has a cloud row from the moment they exist, not only after their
+    // first Google sign-in.
+    const cloudId = await ensureSupabaseUser(email, String(body.displayName ?? "")).catch(() => null);
+    if (cloudId) await mirrorProfile(cloudId, email, String(body.displayName ?? "")).catch(() => false);
     const row = db.prepare("SELECT * FROM users WHERE id = ?").get(id) as Row;
     return { token: signToken({ sub: id, email, role: "user" }), user: publicUser(row) };
   });
@@ -126,7 +230,47 @@ export async function buildApp(): Promise<FastifyInstance> {
       return reply.code(401).send({ error: "Invalid email or password" });
     }
     audit(String(row.id), "auth.login", `email=${email}`);
+    // Keep the cloud profile current on every sign-in.
+    const cloudId = await supabaseUserIdByEmail(email).catch(() => null);
+    if (cloudId) await mirrorProfile(cloudId, email, String(row.display_name ?? "")).catch(() => false);
     return { token: signToken({ sub: String(row.id), email, role: String(row.role) }), user: publicUser(row) };
+  });
+
+  // Which social sign-in this server can complete, and against which Supabase.
+  app.get("/api/auth/config", async () => {
+    const supabaseUrl = String(process.env.SUPABASE_URL ?? "").trim().replace(/\/$/, "");
+    const anonKey = String(process.env.SUPABASE_ANON_KEY ?? "").trim();
+    const google = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i.test(supabaseUrl) && anonKey.length >= 20;
+    return { google, supabaseUrl: google ? supabaseUrl : "", supabaseAnonKey: google ? anonKey : "" };
+  });
+
+  // Google sign-in: the client completes OAuth with Supabase and presents the
+  // resulting access token. Supabase verifies it, so the email is proven.
+  app.post("/api/auth/google", async (req, reply) => {
+    const lim = authLimiter.check(req.ip ?? "anon");
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = req.body as { accessToken?: string };
+    const accessToken = String(body.accessToken ?? "").trim();
+    if (!accessToken) return reply.code(400).send({ error: "Missing Google access token" });
+    const identity = await supabaseUserFromAccessToken(accessToken).catch(() => null);
+    if (!identity) return reply.code(401).send({ error: "Google sign-in could not be verified" });
+
+    let row = db.prepare("SELECT * FROM users WHERE email = ?").get(identity.email) as Row | undefined;
+    const stamp = now();
+    if (!row) {
+      const id = genId("usr");
+      db.prepare(
+        "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at) VALUES (?, ?, ?, ?, 'user', ?, ?)",
+      ).run(id, identity.email, "", String(identity.email.split("@")[0] ?? "User"), stamp, stamp);
+      db.prepare("INSERT OR IGNORE INTO subscriptions (id, user_id, plan, status, billing_cycle, current_period_start, current_period_end, created_at, updated_at) VALUES (?, ?, 'basic', 'active', 'monthly', ?, ?, ?, ?)")
+        .run(`sub-${id}`, id, stamp, stamp + 30 * 24 * 60 * 60 * 1000, stamp, stamp);
+      row = db.prepare("SELECT * FROM users WHERE id = ?").get(id) as Row;
+    }
+    audit(String(row.id), "auth.google", `email=${identity.email}`);
+    // Supabase owns the cloud copy of who this user is. The mirror is best
+    // effort: a cloud hiccup must not fail a sign-in that already succeeded.
+    await mirrorProfile(identity.id, identity.email, String(row.display_name ?? "")).catch(() => false);
+    return { token: signToken({ sub: String(row.id), email: identity.email, role: String(row.role) }), user: publicUser(row) };
   });
 
   // dev short-circuit: expose a local account for the IDE to pair with
@@ -147,7 +291,206 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/api/me", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
-    return publicUser(req.user);
+    const u = publicUser(req.user);
+    // attach subscription/entitlement summary so IDE can resolve features without extra round-trip
+    const ent = resolveEntitlements(req.user.id);
+    return { ...u, subscription: { plan: ent.plan, status: ent.subscriptionStatus, limits: ent.limits }, entitlements: ent.entitlements };
+  });
+
+  // Edit the profile. Only the display name is user-facing today, so that is
+  // the only field accepted; anything else is ignored rather than dropped in.
+  app.patch("/api/me", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { displayName?: string };
+    const name = String(body.displayName ?? "").trim();
+    if (name.length < 1 || name.length > 60) return reply.code(400).send({ error: "Name must be 1–60 characters" });
+    db.prepare("UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?").run(name, now(), req.user.id);
+    audit(req.user.id, "profile.rename", "");
+    const row = db.prepare("SELECT * FROM users WHERE id = ?").get(req.user.id) as Row;
+    return { user: publicUser(row) };
+  });
+
+  // ── Entitlements (single source of truth — IDE must query this, never trust local) ──
+  app.get("/api/entitlements", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const ent = resolveEntitlements(req.user.id);
+    const flags = flagsForUser(req.user.id);
+    const usage = usageSummary(req.user.id);
+    // ETag for caching
+    const etag = `"${ent.etag}"`;
+    if (req.headers["if-none-match"] === etag) return reply.code(304).send();
+    reply.header("ETag", etag);
+    reply.header("Cache-Control", "private, max-age=60");
+    return {
+      userId: ent.userId,
+      plan: ent.plan,
+      status: ent.subscriptionStatus,
+      entitlements: ent.entitlements,
+      limits: ent.limits,
+      student: ent.student,
+      flags,
+      usage: { period: usage.period, used: usage.usage, limits: usage.limits, checks: usage.checks },
+    };
+  });
+
+  app.post("/api/entitlements/refresh", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    // force recompute
+    db.prepare("DELETE FROM user_entitlements WHERE user_id = ?").run(req.user.id);
+    const ent = resolveEntitlements(req.user.id);
+    return { ok: true, entitlements: ent.entitlements, plan: ent.plan };
+  });
+
+  // ── Usage ─────────────────────────────────────────────────────────────────
+  app.get("/api/usage", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    return usageSummary(req.user.id);
+  });
+
+  app.post("/api/usage/consume", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { kind?: string; amount?: number };
+    const kind = String(body.kind ?? "ai_prompts") as Parameters<typeof checkUsage>[1];
+    const chk = checkUsage(req.user.id, kind);
+    if (!chk.allowed) return reply.code(402).send({ error: chk.reason, limit: chk.limit, used: chk.used, upgrade: chk.upgradePlan });
+    const after = recordUsage(req.user.id, kind, Number(body.amount ?? 1));
+    return { ok: true, usage: after };
+  });
+
+  // ── Token usage ledger ────────────────────────────────────────────────────
+  // One immutable row per model call. `eventId` is the idempotency key: the
+  // same event may be reported again (retry, reconnect) without double-counting.
+
+  app.post("/api/usage/tokens", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as {
+      eventId?: string;
+      provider?: string;
+      model?: string;
+      taskId?: string | null;
+      sessionId?: string | null;
+      usage?: Record<string, number | boolean>;
+      raw?: unknown;
+      createdAt?: number;
+    };
+    const eventId = String(body.eventId ?? "").trim();
+    if (!eventId) return reply.code(400).send({ error: "eventId is required (idempotency key)" });
+    const result = recordTokenUsage(req.user.id, {
+      eventId,
+      provider: body.provider,
+      model: body.model,
+      taskId: body.taskId ?? null,
+      sessionId: body.sessionId ?? null,
+      usage: body.usage,
+      raw: body.raw,
+      createdAt: body.createdAt,
+    });
+    if (!result.ok) return reply.code(500).send({ error: result.error ?? "Could not record token usage" });
+    return { ok: true, recorded: result.recorded, usage: result.usage, costMicros: result.costMicros };
+  });
+
+  app.get("/api/usage/tokens", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const q = req.query as { period?: string; provider?: string; model?: string; taskId?: string; days?: string };
+    return tokenUsageSummary(req.user.id, {
+      period: q.period,
+      provider: q.provider,
+      model: q.model,
+      taskId: q.taskId,
+      days: q.days ? Number(q.days) : undefined,
+    });
+  });
+
+  app.get("/api/usage/summary", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const q = req.query as { period?: string; days?: string };
+    const period = q.period;
+    return {
+      period,
+      usage: usageSummary(req.user.id),
+      credits: getCreditBalance(req.user.id),
+      tokens: tokenUsageSummary(req.user.id, {
+        period,
+        days: q.days ? Number(q.days) : undefined,
+      }),
+      lifetimeTokens: lifetimeTokenTotals(req.user.id),
+    };
+  });
+
+  // ── Subscriptions / Plans ─────────────────────────────────────────────────
+  app.get("/api/plans", async () => {
+    const rows = db.prepare("SELECT * FROM plans WHERE active=1 ORDER BY price_paise ASC").all() as Row[];
+    return { plans: rows.map(r => ({ id: String(r.id), name: String(r.name), description: String(r.description), pricePaise: Number(r.price_paise), currency: String(r.currency), interval: String(r.interval), entitlements: JSON.parse(String(r.entitlements)), limits: JSON.parse(String(r.limits)) })) };
+  });
+
+  app.post("/api/subscriptions/checkout", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { plan?: string };
+    const plan = String(body.plan ?? "").toLowerCase() as PlanId;
+    if (!["basic","starter","developer","power","student","team","enterprise"].includes(plan)) return reply.code(400).send({ error: "Unknown plan" });
+    if (plan === "basic") {
+      setUserPlan(req.user.id, "basic");
+      return { ok: true, plan: "basic", message: "Switched to Basic" };
+    }
+    // For paid plans, create a gateway order. Price taken from plans table, never client.
+    const planRow = db.prepare("SELECT * FROM plans WHERE id = ?").get(plan) as Row | undefined;
+    if (!planRow) return reply.code(404).send({ error: "Plan not found" });
+    const price = Number(planRow.price_paise);
+    if (price === 0) { // student verified check or enterprise contact
+      if (plan === "student") {
+        const s = getStudentStatus(req.user.id);
+        if (!s.verified) return reply.code(403).send({ error: "Student verification required" });
+        if (!s.setupCompleted) return reply.code(403).send({ error: "Finish setup (connect your Composio key) to start the trial." });
+        if (!s.trialActive) return reply.code(403).send({ error: `Your ${STUDENT_TRIAL_DAYS}-day student trial has ended — choose Starter, Pro or Power.` });
+        setUserPlan(req.user.id, "student");
+        return { ok: true, plan: "student", trialEndsAt: s.trialEndsAt };
+      }
+      return reply.code(400).send({ error: "Contact sales for this plan" });
+    }
+    const orderId = genId("ord");
+    const gateway = getGateway();
+    db.prepare("INSERT INTO orders (id, user_id, product_id, amount_paise, tax_paise, status, gateway, extra, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)")
+      .run(orderId, req.user.id, `plan-${plan}`, price, computeTax(price), String(gateway.provider), JSON.stringify({ plan }), now());
+    try {
+      const intent = await gateway.createIntent({ orderId, amountPaise: price + computeTax(price), currency: String(planRow.currency), description: `${String(planRow.name)} — RIDE`, customerEmail: req.user.email });
+      db.prepare("UPDATE orders SET payment_id = ? WHERE id = ?").run(intent.paymentId, orderId);
+      return { orderId, intent, plan };
+    } catch (err) {
+      db.prepare("UPDATE orders SET status='failed' WHERE id = ?").run(orderId);
+      return reply.code(502).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post("/api/subscriptions/verify", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { orderId?: string; paymentId?: string };
+    const order = db.prepare("SELECT * FROM orders WHERE id = ? AND user_id = ?").get(String(body.orderId ?? ""), req.user.id) as Row | undefined;
+    if (!order) return reply.code(404).send({ error: "Order not found" });
+    const gateway = getGateway();
+    const status = await gateway.verifyPayment(String(body.paymentId ?? String(order.payment_id ?? "")));
+    if (!status.paid) return reply.code(402).send({ error: "Payment not completed" });
+    captureOrder(String(order.id), status);
+    // Promote subscription after capture
+    try {
+      const extra = JSON.parse(String(order.extra ?? "{}"));
+      const plan = String(extra.plan ?? "") as PlanId;
+      if (["starter","developer","power","team","enterprise","student"].includes(plan)) setUserPlan(req.user.id, plan, { status: "active", subscriptionId: String(order.id) });
+    } catch {}
+    const ent = resolveEntitlements(req.user.id);
+    return { ok: true, entitlements: ent.entitlements, plan: ent.plan };
+  });
+
+  app.get("/api/subscriptions/me", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const sub = ensureSubscription(req.user.id);
+    const ent = resolveEntitlements(req.user.id);
+    return { subscription: { id: String(sub.id), plan: String(sub.plan), status: String(sub.status), periodStart: Number(sub.current_period_start), periodEnd: Number(sub.current_period_end) }, entitlements: ent.entitlements, limits: ent.limits, student: ent.student };
+  });
+
+  // ── Feature Flags ─────────────────────────────────────────────────────────
+  app.get("/api/flags", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    return { flags: flagsForUser(req.user.id), all: listFlags() };
   });
 
   // ── Pricing ──────────────────────────────────────────────────────────────
@@ -185,8 +528,8 @@ export async function buildApp(): Promise<FastifyInstance> {
       product = getProduct("prod-agency-intl") ?? product;
     }
 
-    const gateway = getGateway();
     const orderId = genId("ord");
+    const gateway = getGateway();
     db.prepare(
       "INSERT INTO orders (id, user_id, product_id, amount_paise, tax_paise, status, gateway, extra, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, '{}', ?)",
     ).run(orderId, req.user.id, product.id, product.pricePaise, product.taxPaise, String(gateway.provider), now());
@@ -230,14 +573,39 @@ export async function buildApp(): Promise<FastifyInstance> {
     };
   });
 
-  // Mock gateway simulator (dev/test only)
+  // Mock gateway simulator (dev/test only). Authenticated, and it may only
+  // flip payments for orders the caller owns.
   app.post("/api/mock/pay", async (req, reply) => {
-    const body = req.body as { paymentId?: string; success?: boolean };
-    const mock = getGateway() as unknown as MockGatewayLike | null;
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { paymentId?: string; success?: boolean; orderId?: string };
+    let mock: MockGatewayLike | null = null;
+    try {
+      mock = getGateway() as unknown as MockGatewayLike | null;
+    } catch (err) {
+      return reply.code(503).send({ error: err instanceof Error ? err.message : "No payment gateway available" });
+    }
     if (!mock || typeof mock.simulate !== "function") {
       return reply.code(400).send({ error: "Mock gateway inactive (set RIDE_GATEWAY=mock)" });
     }
-    return mock.simulate(String(body.paymentId ?? ""), body.success !== false)
+    const orderId = String(body.orderId ?? "");
+    const paymentId = String(body.paymentId ?? "");
+    if (orderId) {
+      const order = db.prepare("SELECT id, payment_id, user_id FROM orders WHERE id = ?").get(orderId) as Row | undefined;
+      if (!order) return reply.code(404).send({ error: "Unknown order" });
+      if (String(order.user_id) !== req.user.id) return reply.code(403).send({ error: "Not your order" });
+      if (paymentId && String(order.payment_id ?? "") !== paymentId) {
+        return reply.code(400).send({ error: "paymentId does not match the order" });
+      }
+      const target = String(order.payment_id ?? "");
+      if (!target) return reply.code(400).send({ error: "Order has no payment id" });
+      return mock.simulate(target, body.success !== false)
+        ? { ok: true }
+        : reply.code(404).send({ error: "Unknown paymentId" });
+    }
+    if (!paymentId) return reply.code(400).send({ error: "orderId or paymentId is required" });
+    const owner = db.prepare("SELECT id FROM orders WHERE payment_id = ? AND user_id = ?").get(paymentId, req.user.id) as Row | undefined;
+    if (!owner) return reply.code(403).send({ error: "No order of yours uses that payment id" });
+    return mock.simulate(paymentId, body.success !== false)
       ? { ok: true }
       : reply.code(404).send({ error: "Unknown paymentId" });
   });
@@ -247,7 +615,12 @@ export async function buildApp(): Promise<FastifyInstance> {
     const rawBody = req.body;
     const body = rawBody as Record<string, unknown>;
     const provider = String(body.provider ?? "mock");
-    const gateway = getGateway();
+    let gateway;
+    try {
+      gateway = getGateway();
+    } catch (err) {
+      return reply.code(503).send({ ok: false, error: err instanceof Error ? err.message : "No payment gateway available" });
+    }
     
     if (gateway.provider !== provider && provider !== "mock") {
       audit(null, "webhook.provider.mismatch", `provider=${provider}`);
@@ -649,6 +1022,64 @@ export async function buildApp(): Promise<FastifyInstance> {
     return { ok: true };
   });
 
+  // ── Task credits ─────────────────────────────────────────────────────────
+  app.get("/api/credits", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    return { balance: getCreditBalance(req.user.id), costs: TASK_CREDIT_COSTS };
+  });
+
+  app.get("/api/credits/ledger", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const q = req.query as { limit?: string };
+    return { entries: recentLedger(req.user.id, Number(q.limit ?? 50)) };
+  });
+
+  app.post("/api/credits/estimate", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { taskType?: string; complexity?: "low" | "normal" | "high" };
+    const taskType = String(body.taskType ?? "chat") as TaskType;
+    if (!TASK_CREDIT_COSTS[taskType]) return reply.code(400).send({ error: "Unknown task type" });
+    const estimate = estimateTaskCredits(taskType, { complexity: body.complexity });
+    const balance = getCreditBalance(req.user.id);
+    return { estimate, balance, affordable: balance.remaining >= estimate.min };
+  });
+
+  app.post("/api/credits/spend", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { taskType?: string; taskId?: string; credits?: number; provider?: "composio" | "duffel" };
+    const taskType = String(body.taskType ?? "chat") as TaskType;
+    if (!TASK_CREDIT_COSTS[taskType]) return reply.code(400).send({ error: "Unknown task type" });
+    const taskId = String(body.taskId ?? "").trim();
+    if (!taskId) return reply.code(400).send({ error: "taskId is required (idempotency key)" });
+    const result = spendTaskCredits({
+      userId: req.user.id,
+      taskType,
+      taskId,
+      credits: body.credits,
+      provider: body.provider ?? "none",
+    });
+    if (!result.ok) return reply.code(402).send({ error: result.error, balance: result.balance });
+    return result;
+  });
+
+  app.post("/api/credits/refund", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { taskId?: string; reason?: string };
+    const taskId = String(body.taskId ?? "").trim();
+    if (!taskId) return reply.code(400).send({ error: "taskId is required" });
+    return refundTaskCredits(req.user.id, taskId, String(body.reason ?? "task_failed"));
+  });
+
+  // Who pays upstream APIs, and the hard caps on Slash-subsidised Duffel.
+  app.get("/api/credits/payer", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    return {
+      composio: resolvePayer(req.user.id, "composio"),
+      duffel: resolvePayer(req.user.id, "duffel"),
+      duffelSubsidy: { eligible: duffelSubsidyAvailable(req.user.id, "search").ok, limits: DUFFEL_TRIAL_LIMITS },
+    };
+  });
+
   // ── Student verification ────────────────────────────────────────────────
   app.get("/api/student/status", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
@@ -663,11 +1094,30 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // Institutions database (public list of verified universities, no domains for non-authed)
   app.get("/api/student/institutions", async (req, reply) => {
-    const insts = listInstitutions();
+    const q = req.query as { q?: string; limit?: string };
+    const limit = Number(q.limit ?? 200);
+    const insts = q.q ? searchInstitutions(String(q.q), limit) : listInstitutions(limit);
     if (!req.user) {
-      return { institutions: insts.map((i) => ({ id: i.id, name: i.name, country: i.country, verificationMethod: i.verificationMethod })) };
+      return {
+        institutions: insts.map((i) => ({
+          id: i.id,
+          name: i.name,
+          country: i.country,
+          state: i.state,
+          verificationMethod: i.verificationMethod,
+        })),
+      };
     }
-    return { institutions: insts };
+    return {
+      institutions: insts.map((i) => ({
+        id: i.id,
+        name: i.name,
+        country: i.country,
+        state: i.state,
+        domains: i.verifiedDomains,
+        verificationMethod: i.verificationMethod,
+      })),
+    };
   });
 
   // Look up which institution owns an email domain (no OTP needed to check)
@@ -714,16 +1164,64 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // Level 3 — student ID verification. RIDE does NOT retain the document —
   // only verification metadata (institution, method, dates) is stored.
+  // The applicant can never grant their own status: the request stays
+  // `pending` until a reviewer approves it from the Master Panel.
   app.post("/api/student/verify-id", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
-    const body = req.body as { institutionId?: string; name?: string; academicYear?: string };
-    const result = verifyWithStudentId(req.user.id, String(body.institutionId ?? ""), {
+    const lim = authLimiter.check(`student-id:${req.user.id}`);
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = req.body as { institutionId?: string; name?: string; academicYear?: string; email?: string };
+    const result = requestStudentIdVerification(req.user.id, String(body.institutionId ?? ""), {
       name: String(body.name ?? ""),
       academicYear: String(body.academicYear ?? ""),
+      institutionEmail: String(body.email ?? ""),
     });
     if (!result.ok) return reply.code(422).send({ error: result.error });
-    audit(req.user.id, "student.verified", "method=id");
-    return { ok: true, status: result.status };
+    audit(req.user.id, "student.verify.request", "method=id");
+    return { ok: true, status: result.status, pendingReview: true };
+  });
+
+  // Manual review request (no reachable institutional mailbox).
+  app.post("/api/student/manual-review", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const lim = authLimiter.check(`student-manual:${req.user.id}`);
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = req.body as { institutionId?: string; email?: string; firstName?: string; surname?: string };
+    const result = requestManualVerification(
+      req.user.id,
+      body.institutionId ? String(body.institutionId) : null,
+      String(body.email ?? ""),
+      { firstName: String(body.firstName ?? ""), surname: String(body.surname ?? "") },
+    );
+    if (!result.ok) return reply.code(422).send({ error: result.error });
+    audit(req.user.id, "student.verify.request", "method=manual");
+    return { ok: true, status: result.status, pendingReview: true };
+  });
+
+  // Finish onboarding: connect the student's own Composio key. This is what
+  // starts the 30-day Power trial (verification alone does not).
+  app.post("/api/student/setup", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { composioKey?: string };
+    const result = completeStudentSetup(req.user.id, body.composioKey ? String(body.composioKey) : undefined);
+    if (!result.ok) return reply.code(422).send({ error: result.error });
+    return { ok: true, status: result.status, trialDays: STUDENT_TRIAL_DAYS };
+  });
+
+  // Connect / rotate the student's own Composio key. The key is encrypted at
+  // rest and never returned by any endpoint.
+  app.post("/api/student/composio", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const body = req.body as { key?: string };
+    const result = saveComposioKey(req.user.id, String(body.key ?? ""));
+    if (!result.ok) return reply.code(422).send({ error: result.error });
+    return { ok: true, status: getStudentStatus(req.user.id) };
+  });
+
+  app.delete("/api/student/composio", async (req, reply) => {
+    if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    clearComposioKey(req.user.id);
+    return { ok: true, status: getStudentStatus(req.user.id) };
   });
 
   // Graduation / voluntary downgrade — projects stay, only pricing changes.
@@ -1123,9 +1621,20 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
   });
 
-  // ── Hostinger My Dashboard ──────────────────────────────────────────────────
+  // ── Hostinger — Students only (user request) ──────────────────────────────
+  function requireHostingerEntitlement(userId: string, reply: { code: (n:number)=>{ send:(o:unknown)=>unknown } }): boolean | unknown {
+    const ent = resolveEntitlements(userId);
+    if (!ent.entitlements.hostinger) {
+      // Hostinger deploy is exclusive to verified Students
+      return reply.code(403).send({ error: "Hostinger deployment is available for verified Students only. Verify via Student tab or upgrade to the appropriate plan.", code: "HOSTINGER_STUDENT_ONLY", plan: ent.plan });
+    }
+    return true;
+  }
+
   app.post("/api/hostinger/connect", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    const gate = requireHostingerEntitlement(req.user.id, reply as unknown as { code:(n:number)=>{send:(o:unknown)=>unknown}});
+    if (gate !== true) return gate as unknown;
     const body = req.body as { apiToken?: string };
     const token = String(body.apiToken ?? "").trim();
     if (!token) return reply.code(400).send({ error: "API token required" });
@@ -1136,6 +1645,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
 
     hostingerService.setToken(req.user.id, token);
+    db.prepare("INSERT INTO hostinger_deploys (id, user_id, status, created_at) VALUES (?, ?, 'connected', ?)").run(genId("hst"), req.user.id, now());
     return { ok: true, connected: true };
   });
 
@@ -1153,6 +1663,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/api/hostinger/dashboard", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    { const g = requireHostingerEntitlement(req.user.id, reply as unknown as { code:(n:number)=>{send:(o:unknown)=>unknown}}); if (g !== true) return g as unknown; }
     const token = hostingerService.getToken(req.user.id);
     if (!token) return reply.code(401).send({ error: "Hostinger not connected" });
 
@@ -1166,6 +1677,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/api/hostinger/websites", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    { const g = requireHostingerEntitlement(req.user.id, reply as unknown as { code:(n:number)=>{send:(o:unknown)=>unknown}}); if (g !== true) return g as unknown; }
     const token = hostingerService.getToken(req.user.id);
     if (!token) return reply.code(401).send({ error: "Hostinger not connected" });
 
@@ -1179,6 +1691,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/api/hostinger/website/:id", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    { const g = requireHostingerEntitlement(req.user.id, reply as unknown as { code:(n:number)=>{send:(o:unknown)=>unknown}}); if (g !== true) return g as unknown; }
     const token = hostingerService.getToken(req.user.id);
     if (!token) return reply.code(401).send({ error: "Hostinger not connected" });
 
@@ -1194,6 +1707,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/api/hostinger/website/:id/deployments", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    { const g = requireHostingerEntitlement(req.user.id, reply as unknown as { code:(n:number)=>{send:(o:unknown)=>unknown}}); if (g !== true) return g as unknown; }
     const token = hostingerService.getToken(req.user.id);
     if (!token) return reply.code(401).send({ error: "Hostinger not connected" });
 
@@ -1208,6 +1722,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/api/hostinger/website/:id/nodejs-builds", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    { const g = requireHostingerEntitlement(req.user.id, reply as unknown as { code:(n:number)=>{send:(o:unknown)=>unknown}}); if (g !== true) return g as unknown; }
     const token = hostingerService.getToken(req.user.id);
     if (!token) return reply.code(401).send({ error: "Hostinger not connected" });
 
@@ -1222,6 +1737,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/api/hostinger/domains", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    { const g = requireHostingerEntitlement(req.user.id, reply as unknown as { code:(n:number)=>{send:(o:unknown)=>unknown}}); if (g !== true) return g as unknown; }
     const token = hostingerService.getToken(req.user.id);
     if (!token) return reply.code(401).send({ error: "Hostinger not connected" });
 
@@ -1235,6 +1751,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/api/hostinger/dns/:domain", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
+    { const g = requireHostingerEntitlement(req.user.id, reply as unknown as { code:(n:number)=>{send:(o:unknown)=>unknown}}); if (g !== true) return g as unknown; }
     const token = hostingerService.getToken(req.user.id);
     if (!token) return reply.code(401).send({ error: "Hostinger not connected" });
 
@@ -1311,12 +1828,17 @@ const isMain =
     import.meta.url.endsWith("index.ts") && Boolean(process.argv[1].endsWith("index.ts")));
 
 export async function startServer(): Promise<FastifyInstance> {
-  const port = Number(process.env.RIDE_PORT ?? 8787);
+  const port = Number(process.env.PORT ?? process.env.RIDE_PORT ?? 8787);
   const app = await buildApp();
-  await app.listen({ port, host: process.env.RIDE_HOST ?? "127.0.0.1" });
-  const gateway = getGateway();
+  await app.listen({ port, host: process.env.RIDE_HOST ?? (process.env.PORT ? "0.0.0.0" : "127.0.0.1") });
+  let provider = "unknown";
+  try {
+    provider = getGateway().provider;
+  } catch {
+    provider = "unconfigured (mock gateway not allowed in production)";
+  }
   console.log(`🎛  RIDE backend → http://localhost:${port}`);
-  console.log(`💳  Gateway: ${gateway.provider}`);
+  console.log(`💳  Gateway: ${provider}`);
   return app;
 }
 

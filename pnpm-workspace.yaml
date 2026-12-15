@@ -1,6 +1,9 @@
 packages:
   - apps/*
   - packages/*
+  # Standalone local service with no JS dependencies; kept out of the pnpm
+  # workspace so it never needs a Windows symlink during install.
+  - "!packages/mobilerun-bridge"
 
 link-workspace-packages: deep
 
@@ -11,9 +14,14 @@ onlyBuiltDependencies:
   - electron-winstaller
   - tree-sitter-wasms
 allowBuilds:
+  '@openuidev/lang-core': false
   better-sqlite3: true
   electron: true
   electron-winstaller: true
   esbuild: true
   node-pty: true
   sqlite3: true
+nodeLinker: hoisted
+minimumReleaseAgeExclude:
+  - '@openuidev/lang-core@1.1.0'
+  - '@openuidev/react-lang@1.1.0'

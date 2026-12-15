@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { db, Row, genId, now } from "../db.js";
 
 export type GatewayProvider = "mock" | "razorpay" | "stripe" | "cashfree";
@@ -42,6 +43,13 @@ export interface PaymentGateway {
 
 const MOCK_WEBHOOK_SECRET = process.env.RIDE_MOCK_WEBHOOK_SECRET ?? "ride-mock-webhook";
 
+function secretMatches(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 class MockGateway implements PaymentGateway {
   readonly provider: GatewayProvider = "mock";
   private captured = new Map<string, { paid: boolean; txnId: string }>();
@@ -76,8 +84,16 @@ class MockGateway implements PaymentGateway {
     return { paid: entry.paid, paymentId, txnId: entry.txnId || undefined, verifiedAt: now() };
   }
 
-  verifyWebhook(): boolean {
-    return true;
+  /**
+   * The mock webhook is a payment-capture endpoint, so it must be
+   * authenticated. Without the shared secret anyone could mark an order as
+   * paid and receive the entitlement for free.
+   */
+  verifyWebhook(_rawBody: string, headers: Record<string, string | string[] | undefined>): boolean {
+    const raw = headers["x-webhook-secret"] ?? headers["x-mock-webhook-secret"];
+    const provided = Array.isArray(raw) ? String(raw[0] ?? "") : String(raw ?? "");
+    if (!provided) return false;
+    return secretMatches(provided, MOCK_WEBHOOK_SECRET);
   }
 
   async refund(orderId: string, paymentId: string): Promise<void> {
@@ -169,7 +185,22 @@ class StripeGateway implements PaymentGateway {
 
 let activeGateway: PaymentGateway = new MockGateway();
 
+/**
+ * The active payment gateway.
+ *
+ * The mock gateway simulates captures without moving money, so it must never
+ * run in production: every "payment" would be free. Production therefore
+ * fails closed until a real provider is wired in (or the operator explicitly
+ * opts in for a staging box).
+ */
 export function getGateway(): PaymentGateway {
+  const isProd = process.env.NODE_ENV === "production";
+  const allowMock = process.env.RIDE_ALLOW_MOCK_PAYMENTS === "1" || process.env.RIDE_ALLOW_MOCK_PAYMENTS === "true";
+  if (isProd && activeGateway instanceof MockGateway && !allowMock) {
+    throw new Error(
+      "No real payment gateway is configured. Wire a provider (Razorpay/Stripe/Cashfree) or set RIDE_ALLOW_MOCK_PAYMENTS=1 on a staging box.",
+    );
+  }
   return activeGateway;
 }
 
@@ -210,8 +241,8 @@ export async function handleWebhook(body: unknown, provider: string): Promise<{ 
   if (!paymentId) return { ok: false, error: "no paymentId" };
 
   const order = db
-    .prepare("SELECT * FROM orders WHERE (gateway_payment_id = ? OR payment_id = ?) AND status = 'pending'")
-    .get(paymentId, paymentId) as Row | undefined;
+    .prepare("SELECT * FROM orders WHERE payment_id = ? AND status = 'pending'")
+    .get(paymentId) as Row | undefined;
 
   if (order) {
     const status = await gateway.verifyPayment(paymentId);
@@ -242,7 +273,7 @@ export function captureOrder(orderId: string, status: PaymentStatus): void {
     String(order.currency ?? "INR"), paidAt, paidAt,
   );
 
-  // entitlement
+  // entitlement (legacy per-product)
   const product = db.prepare("SELECT * FROM products WHERE id = ?").get(String(order.product_id)) as Row | undefined;
   const kind = product ? String(product.kind) : "credits";
   db.prepare(
@@ -250,6 +281,20 @@ export function captureOrder(orderId: string, status: PaymentStatus): void {
   ).run(genId("ent"), String(order.user_id), String(order.product_id), orderId, kind, paidAt, JSON.stringify({
     title: product ? String(product.title) : "Purchase",
   }));
+
+  // ── Subscription promotion (ONE RIDE ACCOUNT SYSTEM) ─────────────────────
+  // Orders created via /api/subscriptions/checkout have extra.plan or product_id plan-*
+  try {
+    const extra = JSON.parse(String(order.extra ?? "{}"));
+    let plan: string | null = extra.plan ?? null;
+    if (!plan && String(order.product_id).startsWith("plan-")) plan = String(order.product_id).slice(5);
+    if (plan && ["basic","developer","student","team","enterprise"].includes(plan)) {
+      // Bust entitlement cache and set new plan atomically
+      db.prepare("DELETE FROM user_entitlements WHERE user_id = ?").run(String(order.user_id));
+      db.prepare("INSERT INTO subscriptions (id, user_id, plan, status, billing_cycle, current_period_start, current_period_end, created_at, updated_at) VALUES (?, ?, ?, 'active', 'monthly', ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET plan=excluded.plan, status='active', current_period_start=excluded.current_period_start, current_period_end=excluded.current_period_end, updated_at=excluded.updated_at")
+        .run(`sub-${order.user_id}`, String(order.user_id), plan, paidAt, paidAt + 30*24*60*60*1000, paidAt, paidAt);
+    }
+  } catch {}
 
   audit(String(order.user_id), "order.captured", `order=${orderId} txn=${status.txnId ?? ""}`);
 }

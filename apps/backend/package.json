@@ -11,6 +11,8 @@
     "./security": "./dist/security.js",
     "./catalog": "./dist/catalog.js",
     "./student": "./dist/student.js",
+    "./entitlement": "./dist/entitlement.js",
+    "./featureFlags": "./dist/featureFlags.js",
     "./marketplace": "./dist/marketplace/index.js",
     "./plugin-marketplace": "./dist/plugin-marketplace/index.js",
     "./deploy": "./dist/deploy/index.js",
@@ -22,13 +24,18 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-force-exit test/*.test.js"
   },
   "dependencies": {
     "@fastify/cors": "^10.0.0",
+    "@ride/contracts": "workspace:*",
+    "@ride/creative": "workspace:*",
+    "@types/ws": "^8.18.2",
     "axios": "^1.7.0",
     "fastify": "^5.2.0",
-    "hostinger-api-sdk": "^0.0.4"
+    "hostinger-api-sdk": "^0.0.4",
+    "ws": "^8.22.0"
   },
   "devDependencies": {
     "@types/axios": "^0.14.4",

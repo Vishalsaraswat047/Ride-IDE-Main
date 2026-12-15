@@ -1,14 +1,61 @@
 import { db, Row, genId, now } from "./db.js";
-import { createHash } from "node:crypto";
+import { createHash, createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { INSTITUTION_SEED } from "./institutions.data.js";
 
 export const STUDENT_VERIFICATION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 12 months
+export const STUDENT_TRIAL_DAYS = 30;
+export const STUDENT_TRIAL_MS = STUDENT_TRIAL_DAYS * 24 * 60 * 60 * 1000;
 
-export type VerificationMethod = "email" | "sso" | "id" | "campus";
+const DEV_SECRET = "ride-dev-secret-change-me";
+
+/**
+ * Secret used to derive the AES key for stored provider credentials. It must
+ * not stay on the public development default in production — anyone could
+ * decrypt the stored keys.
+ */
+const KEY_SECRET = (() => {
+  const configured = (process.env.RIDE_CREDENTIAL_SECRET ?? process.env.RIDE_JWT_SECRET ?? "").trim();
+  if (configured && configured !== DEV_SECRET) return configured;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "RIDE_CREDENTIAL_SECRET (or RIDE_JWT_SECRET) must be set to a unique random value in production.",
+    );
+  }
+  return DEV_SECRET;
+})();
+
+const KEY_SALT = "slash-student-composio-v1";
+
+/** AES-256-GCM. Format: v1:<iv-b64>:<tag-b64>:<ciphertext-b64>. Never logged. */
+function encryptSecret(plain: string): string {
+  const key = scryptSync(KEY_SECRET, KEY_SALT, 32);
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const ct = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  return `v1:${iv.toString("base64")}:${cipher.getAuthTag().toString("base64")}:${ct.toString("base64")}`;
+}
+
+function decryptSecret(stored: string): string | null {
+  try {
+    const [version, ivB64, tagB64, ctB64] = stored.split(":");
+    if (version !== "v1" || !ivB64 || !tagB64 || !ctB64) return null;
+    const key = scryptSync(KEY_SECRET, KEY_SALT, 32);
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(ivB64, "base64"));
+    decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+    return Buffer.concat([decipher.update(Buffer.from(ctB64, "base64")), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+export type VerificationMethod = "email" | "sso" | "id" | "campus" | "manual";
 
 export interface Institution {
   id: string;
   name: string;
   country: string;
+  /** Indian state / region the institution is located in (marketplace metadata). */
+  state: string;
   verifiedDomains: string[];
   ssoProvider: string;
   verificationMethod: string;
@@ -23,15 +70,33 @@ export interface StudentStatus {
   institutionEmail: string | null;
   verifiedAt: number | null;
   expiresAt: number | null;
-  status: "none" | "active" | "expired" | "revoked";
+  status: "none" | "pending" | "active" | "expired" | "revoked";
+  /** Students outside India are not eligible for the subsidy. */
+  country: string | null;
+  /** One-time 30-day Power trial. Starts only when setup is complete. */
+  setupCompleted: boolean;
+  trialStartedAt: number | null;
+  trialEndsAt: number | null;
+  trialActive: boolean;
+  trialDaysRemaining: number;
+  /** True when the student has stored their own (encrypted) Composio key. */
+  composioConnected: boolean;
 }
 
 export function institutionFromRow(row: Row): Institution {
+  let verifiedDomains: string[] = [];
+  try {
+    const parsed = JSON.parse(String(row.verified_domains ?? "[]"));
+    if (Array.isArray(parsed)) verifiedDomains = parsed.map((d) => String(d));
+  } catch {
+    /* malformed row — treat as no domains rather than crashing the picker */
+  }
   return {
     id: String(row.id),
     name: String(row.name),
-    country: String(row.country),
-    verifiedDomains: JSON.parse(String(row.verified_domains ?? "[]")) as string[],
+    country: String(row.country ?? "IN"),
+    state: String(row.state ?? ""),
+    verifiedDomains,
     ssoProvider: String(row.sso_provider ?? ""),
     verificationMethod: String(row.verification_method ?? "email"),
     status: String(row.status ?? "verified"),
@@ -41,58 +106,100 @@ export function institutionFromRow(row: Row): Institution {
 /**
  * Seed the verified-institution database. RIDE only accepts domains that
  * were manually registered and validated here — never arbitrary ".edu".
- * Extend this list as universities onboard (or via admin endpoints).
+ *
+ * The list itself lives in `institutions.data.ts`, GENERATED from
+ * `supabase/institutions-seed.sql` (the curated UGC/AISHE list with the
+ * official institutional mail domains) by `node scripts/sync-institutions.mjs`.
+ * Re-running the sync keeps the cloud table, this table and the desktop
+ * offline bundle identical.
  */
 export function seedInstitutions(): void {
-  const count = (db.prepare("SELECT COUNT(*) AS c FROM institutions").get() as Row).c as number;
-  if (count > 0) return;
-
   const stamp = now();
-  const insert = db.prepare(
-    `INSERT INTO institutions (id, name, country, verified_domains, sso_provider, verification_method, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'email', 'verified', ?, ?)`,
+  const upsert = db.prepare(
+    `INSERT INTO institutions (id, name, country, state, verified_domains, sso_provider, verification_method, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, '', ?, 'verified', ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       name = excluded.name,
+       country = excluded.country,
+       state = excluded.state,
+       verified_domains = excluded.verified_domains,
+       verification_method = excluded.verification_method,
+       status = CASE WHEN institutions.status = 'suspended' THEN 'suspended' ELSE 'verified' END,
+       updated_at = excluded.updated_at`,
   );
-  const campuses = db.prepare(
-    `INSERT INTO campuses (id, institution_id, name, code, active, created_at) VALUES (?, ?, ?, ?, 1, ?)`,
-  );
-  const seed: Array<[string, string, string, string[], string, [string, string, string]?]> = [
-    ["inst-galgotias", "Galgotias University", "IN", ["galgotiasuniversity.edu.in", "galgotiasuniversity.ac.in"], "saml", ["campus-galgotias", "GU-RIDE-2026", "Galgotias University Workshop"]],
-    ["inst-iit-delhi", "IIT Delhi", "IN", ["iitd.ac.in", "iitd.ernet.in"], "", undefined],
-    ["inst-iit-bombay", "IIT Bombay", "IN", ["iitb.ac.in"], "", undefined],
-    ["inst-iit-madras", "IIT Madras", "IN", ["iitm.ac.in", "smail.iitm.ac.in"], "", undefined],
-    ["inst-iit-kharagpur", "IIT Kharagpur", "IN", ["iitkgp.ac.in", "iitkgp.ernet.in"], "", undefined],
-    ["inst-iit-kanpur", "IIT Kanpur", "IN", ["iitk.ac.in"], "", undefined],
-    ["inst-nits", "NITs (National Institutes of Technology)", "IN", ["nitc.ac.in", "nitk.ac.in", "nitw.ac.in", "nitrkl.ac.in", "nitj.ac.in", "mnit.ac.in", "nitdgp.ac.in", "nitp.ac.in"], "", undefined],
-    ["inst-iiit-hyd", "IIIT Hyderabad", "IN", ["iiit.ac.in"], "", undefined],
-    ["inst-delhi-univ", "University of Delhi", "IN", ["du.ac.in"], "", undefined],
-    ["inst-bits-pilani", "BITS Pilani", "IN", ["pilani.bits-pilani.ac.in", "bits-pilani.ac.in"], "", undefined],
-    ["inst-vit", "VIT Vellore", "IN", ["vit.ac.in", "vitstudent.ac.in"], "", undefined],
-    ["inst-srm", "SRM Institute of Science and Technology", "IN", ["srmist.edu.in", "srmuniv.ac.in"], "", undefined],
-    ["inst-amity", "Amity University", "IN", ["amity.edu"], "", undefined],
-    ["inst-lpu", "Lovely Professional University", "IN", ["lpu.in", "lpu.co.in"], "", undefined],
-    ["inst-anna", "Anna University", "IN", ["annauniv.edu", "auist.net"], "", undefined],
-    ["inst-jadavpur", "Jadavpur University", "IN", ["jadavpuruniversity.in"], "", undefined],
-    ["inst-pune", "University of Pune (SPPU)", "IN", ["unipune.ac.in"], "", undefined],
-    ["inst-mit", "MIT (Massachusetts Institute of Technology)", "US", ["mit.edu"], "", undefined],
-    ["inst-stanford", "Stanford University", "US", ["stanford.edu"], "", undefined],
-    ["inst-berkeley", "UC Berkeley", "US", ["berkeley.edu"], "", undefined],
-    ["inst-oxford", "University of Oxford", "GB", ["ox.ac.uk"], "", undefined],
-    ["inst-cambridge", "University of Cambridge", "GB", ["cam.ac.uk"], "", undefined],
-    ["inst-toronto", "University of Toronto", "CA", ["utoronto.ca"], "", undefined],
-    ["inst-ntu", "NTU Singapore", "SG", ["ntu.edu.sg"], "", undefined],
-    ["inst-nus", "NUS Singapore", "SG", ["nus.edu.sg"], "", undefined],
-    ["inst-tum", "TU Munich", "DE", ["tum.de"], "", undefined],
-    ["inst-kth", "KTH Royal Institute of Technology", "SE", ["kth.se"], "", undefined],
-    ["inst-tokyo", "University of Tokyo", "JP", ["u-tokyo.ac.jp"], "", undefined],
-  ];
-  for (const [id, name, country, domains, sso, campus] of seed) {
-    insert.run(id, name, country, JSON.stringify(domains), sso, stamp, stamp);
-    if (campus) campuses.run(campus[0], id, campus[1], campus[2], stamp);
+  const ids = new Set<string>();
+  for (const inst of INSTITUTION_SEED) {
+    ids.add(inst.id);
+    upsert.run(
+      inst.id,
+      inst.name,
+      inst.country,
+      inst.state,
+      JSON.stringify(inst.domains),
+      inst.verificationMethod,
+      stamp,
+      stamp,
+    );
+  }
+
+  // Rows that are no longer part of the curated list (legacy seeds) stay in
+  // the table so historic student_verifications keep resolving, but they are
+  // no longer offered in the picker.
+  const legacy = db
+    .prepare("SELECT id FROM institutions WHERE status = 'verified'")
+    .all() as Row[];
+  for (const row of legacy) {
+    const id = String(row.id);
+    if (!ids.has(id)) {
+      db.prepare("UPDATE institutions SET status = 'superseded', updated_at = ? WHERE id = ?").run(stamp, id);
+    }
+  }
+
+  // Campus/workshop codes are issued by the Slash team — they always belong
+  // to a real, currently verified institution.
+  const galgotias = INSTITUTION_SEED.find((i) => i.name === "Galgotias University");
+  if (galgotias) {
+    db.prepare(
+      `INSERT INTO campuses (id, institution_id, name, code, active, created_at) VALUES (?, ?, ?, ?, 1, ?)
+       ON CONFLICT(id) DO UPDATE SET institution_id = excluded.institution_id, active = 1`,
+    ).run("campus-galgotias", galgotias.id, "Galgotias University Workshop", "GU-RIDE-2026", stamp);
   }
 }
 
-export function listInstitutions(): Institution[] {
-  return (db.prepare("SELECT * FROM institutions WHERE status = 'verified' ORDER BY name").all() as Row[]).map(institutionFromRow);
+export function listInstitutions(limit = 1000): Institution[] {
+  return (
+    db
+      .prepare("SELECT * FROM institutions WHERE status = 'verified' ORDER BY name LIMIT ?")
+      .all(Math.max(1, Math.min(limit, 2000))) as Row[]
+  ).map(institutionFromRow);
+}
+
+/** Search the verified directory by name, state or mail domain. */
+export function searchInstitutions(query: string, limit = 100): Institution[] {
+  const q = String(query ?? "").trim().toLowerCase();
+  const max = Math.max(1, Math.min(limit, 500));
+  if (!q) return listInstitutions(max);
+  const rows = db
+    .prepare("SELECT * FROM institutions WHERE status = 'verified' ORDER BY name")
+    .all() as Row[];
+  const scored = rows
+    .map(institutionFromRow)
+    .map((inst) => {
+      const name = inst.name.toLowerCase();
+      const domains = inst.verifiedDomains.map((d) => d.toLowerCase());
+      // Rank: exact name > name prefix > name contains > exact domain > domain contains.
+      if (name === q) return { inst, rank: 0 };
+      if (name.startsWith(q)) return { inst, rank: 1 };
+      if (name.includes(q)) return { inst, rank: 2 };
+      if (domains.some((d) => d === q)) return { inst, rank: 3 };
+      if (inst.state.toLowerCase() === q) return { inst, rank: 4 };
+      if (domains.some((d) => d.includes(q))) return { inst, rank: 5 };
+      if (inst.state.toLowerCase().includes(q)) return { inst, rank: 6 };
+      return { inst, rank: 99 };
+    })
+    .filter((s) => s.rank < 99)
+    .sort((a, b) => a.rank - b.rank || a.inst.name.localeCompare(b.inst.name));
+  return scored.slice(0, max).map((s) => s.inst);
 }
 
 /** Find the institution owning an email domain. Domain match is exact + subdomain. */
@@ -125,7 +232,7 @@ export function sendStudentCode(email: string): { ok: boolean; institution?: Ins
   const normalized = email.trim().toLowerCase();
   const institution = findInstitutionByEmail(normalized);
   if (!institution) {
-    return { ok: false, error: "This email domain is not a verified university. Contact support@ride.app to register your institution." };
+    return { ok: false, error: "This email domain is not a verified university. Contact ridecodeeditor@gmail.com to register your institution." };
   }
   // One live code per email at a time.
   db.prepare("DELETE FROM verification_codes WHERE email = ? AND purpose = 'student'").run(normalized);
@@ -180,23 +287,90 @@ export function verifyCampusCode(userId: string, email: string, code: string): {
 }
 
 /**
- * Level 3 — student ID verification (document). RIDE does not store the ID.
- * Only verification metadata is persisted: method, institution, dates.
- * Automated OCR comes later; for now an admin/verification service marks
- * `ok=true` and the raw upload is discarded immediately.
+ * Level 3 — student ID verification (document). RIDE does not store the ID:
+ * only verification metadata (name of the document, academic year) is kept.
+ *
+ * SECURITY: the applicant can never grant their own student status. The
+ * request is stored as `pending` and only an authenticated reviewer (Master
+ * Panel admin session) can approve it via activateStudent().
  */
-export function verifyWithStudentId(
+export function requestStudentIdVerification(
   userId: string,
   institutionId: string,
-  documentMeta: { name?: string; academicYear?: string },
+  documentMeta: { name?: string; academicYear?: string; institutionEmail?: string },
 ): { ok: boolean; status?: StudentStatus; error?: string } {
   const institution = getInstitution(institutionId);
   if (!institution) return { ok: false, error: "Unknown institution." };
+  if (institution.status !== "verified") return { ok: false, error: "That institution is not verified." };
   if (!String(documentMeta.name ?? "").trim()) return { ok: false, error: "Document name is required for verification." };
+  const email = String(documentMeta.institutionEmail ?? "").trim().toLowerCase();
+  if (email && !email.includes("@")) return { ok: false, error: "Enter a valid university email." };
   // NOTE: the uploaded document is NOT retained. Only metadata is stored.
-  activateStudent(userId, institution.id, "id", "");
-  audit(userId, "student.verified.id", `institution=${institution.id} academicYear=${documentMeta.academicYear ?? ""}`);
+  savePendingRequest(userId, institution.id, "id", email, {
+    documentName: String(documentMeta.name).trim().slice(0, 120),
+    academicYear: String(documentMeta.academicYear ?? "").trim().slice(0, 40),
+  });
+  audit(userId, "student.verify.request", `method=id institution=${institution.id}`);
   return { ok: true, status: getStudentStatus(userId) };
+}
+
+/**
+ * Manual review request — the applicant has no (reachable) institutional
+ * mailbox. Same rule as the ID path: stored as `pending`, never self-granted.
+ */
+export function requestManualVerification(
+  userId: string,
+  institutionId: string | null,
+  institutionEmail: string,
+  details?: { firstName?: string; surname?: string },
+): { ok: boolean; status?: StudentStatus; error?: string } {
+  const email = String(institutionEmail ?? "").trim().toLowerCase();
+  if (!email || !email.includes("@")) return { ok: false, error: "Enter a valid university email." };
+  let institution: Institution | null = null;
+  if (institutionId) {
+    institution = getInstitution(institutionId);
+    if (!institution) return { ok: false, error: "Unknown institution." };
+    if (institution.status !== "verified") return { ok: false, error: "That institution is not verified." };
+  }
+  savePendingRequest(userId, institution?.id ?? "", "manual", email, {
+    firstName: String(details?.firstName ?? "").trim().slice(0, 80),
+    surname: String(details?.surname ?? "").trim().slice(0, 80),
+  });
+  audit(userId, "student.verify.request", `method=manual institution=${institution?.id ?? "unknown"}`);
+  return { ok: true, status: getStudentStatus(userId) };
+}
+
+/**
+ * Store a pending verification request. Repeated requests update the same
+ * row (one request per user) instead of creating duplicates.
+ */
+function savePendingRequest(
+  userId: string,
+  institutionId: string,
+  method: VerificationMethod,
+  institutionEmail: string,
+  meta: Record<string, unknown>,
+): void {
+  const ts = now();
+  db.prepare(
+    `INSERT INTO student_verifications (user_id, institution_id, verification_method, institution_email, verified_at, expires_at, status, updated_at)
+     VALUES (?, ?, ?, ?, 0, 0, 'pending', ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       institution_id = CASE WHEN excluded.institution_id <> '' THEN excluded.institution_id ELSE student_verifications.institution_id END,
+       verification_method = excluded.verification_method,
+       institution_email = excluded.institution_email,
+       status = 'pending',
+       verified_at = 0,
+       expires_at = 0,
+       updated_at = excluded.updated_at`,
+  ).run(userId, institutionId, method, institutionEmail, ts);
+  try {
+    db.prepare(
+      "INSERT INTO student_verification_meta (user_id, meta, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET meta = excluded.meta, updated_at = excluded.updated_at",
+    ).run(userId, JSON.stringify(meta), ts, ts);
+  } catch {
+    /* metadata table may not exist in a partially initialised database */
+  }
 }
 
 /** Shared activation path — stores only metadata, expires in 12 months. */
@@ -215,14 +389,91 @@ export function activateStudent(userId: string, institutionId: string, method: V
        status = 'active',
        updated_at = excluded.updated_at`,
   ).run(userId, institutionId, method, institutionEmail, verifiedAt, expiresAt, verifiedAt);
+  bustEntitlementCache(userId);
   return getStudentStatus(userId);
 }
 
-/** Current student status — auto-expires when the 12-month window passes. */
+/** Force the next resolveEntitlements() to recompute (plan/credits changed). */
+function bustEntitlementCache(userId: string): void {
+  try {
+    db.prepare("DELETE FROM user_entitlements WHERE user_id = ?").run(userId);
+  } catch { /* cache table may not exist in partial schemas */ }
+}
+
+/**
+ * Store the student's own Composio key (encrypted at rest). The plaintext is
+ * never logged, never returned by any status endpoint, and never sent to the
+ * renderer. Only the backend tool proxy may decrypt it at call time.
+ */
+export function saveComposioKey(userId: string, rawKey: string): { ok: boolean; error?: string } {
+  const student = getStudentStatus(userId);
+  if (!student.verified) return { ok: false, error: "Student verification required before connecting Composio." };
+  const key = rawKey.trim();
+  if (key.length < 16 || /\s/.test(key)) return { ok: false, error: "That does not look like a valid Composio key." };
+  db.prepare("UPDATE student_verifications SET composio_key_enc = ?, updated_at = ? WHERE user_id = ?")
+    .run(encryptSecret(key), now(), userId);
+  audit(userId, "student.composio.connect", "key stored (encrypted)");
+  bustEntitlementCache(userId);
+  return { ok: true };
+}
+
+/** Decrypt for server-side use only. Returns null when unset/unreadable. */
+export function getComposioKey(userId: string): string | null {
+  const row = db.prepare("SELECT composio_key_enc FROM student_verifications WHERE user_id = ?").get(userId) as Row | undefined;
+  const enc = row?.composio_key_enc ? String(row.composio_key_enc) : "";
+  return enc ? decryptSecret(enc) : null;
+}
+
+export function clearComposioKey(userId: string): void {
+  db.prepare("UPDATE student_verifications SET composio_key_enc = NULL, updated_at = ? WHERE user_id = ?").run(now(), userId);
+  bustEntitlementCache(userId);
+  audit(userId, "student.composio.disconnect", "");
+}
+
+/**
+ * Final onboarding step. Verification alone does not start the trial — the
+ * 30-day clock starts only once the student has finished setup (Composio key
+ * connected). Calling this repeatedly is safe and never restarts the clock.
+ */
+export function completeStudentSetup(userId: string, composioKey?: string): { ok: boolean; error?: string; status?: StudentStatus } {
+  if (composioKey) {
+    const saved = saveComposioKey(userId, composioKey);
+    if (!saved.ok) return saved;
+  }
+  const student = getStudentStatus(userId);
+  if (!student.verified) return { ok: false, error: "Student verification required." };
+  if (!getComposioKey(userId)) return { ok: false, error: "Connect your own Composio key to finish setup." };
+  if (student.country && student.country.toUpperCase() !== "IN") {
+    return { ok: false, error: "The student offer is available in India only." };
+  }
+  const ts = now();
+  const row = db.prepare("SELECT trial_started_at, trial_ends_at, setup_completed_at FROM student_verifications WHERE user_id = ?").get(userId) as Row;
+  if (!row.trial_started_at && !row.trial_ends_at) {
+    db.prepare("UPDATE student_verifications SET setup_completed_at = COALESCE(setup_completed_at, ?), trial_started_at = ?, trial_ends_at = ?, updated_at = ? WHERE user_id = ?")
+      .run(ts, ts, ts + STUDENT_TRIAL_MS, ts, userId);
+    audit(userId, "student.trial.start", `ends=${ts + STUDENT_TRIAL_MS}`);
+  } else {
+    db.prepare("UPDATE student_verifications SET setup_completed_at = COALESCE(setup_completed_at, ?), updated_at = ? WHERE user_id = ?")
+      .run(ts, ts, userId);
+  }
+  bustEntitlementCache(userId);
+  return { ok: true, status: getStudentStatus(userId) };
+}
+
+export function isStudentTrialActive(userId: string): boolean {
+  return getStudentStatus(userId).trialActive;
+}
+
+/** Current student status — auto-expires verification and the 30-day trial. */
 export function getStudentStatus(userId: string): StudentStatus {
   const row = db.prepare("SELECT * FROM student_verifications WHERE user_id = ?").get(userId) as Row | undefined;
   if (!row) {
-    return { verified: false, institutionId: null, institutionName: null, verificationMethod: null, institutionEmail: null, verifiedAt: null, expiresAt: null, status: "none" };
+    return {
+      verified: false, institutionId: null, institutionName: null, verificationMethod: null,
+      institutionEmail: null, verifiedAt: null, expiresAt: null, status: "none",
+      country: null, setupCompleted: false, trialStartedAt: null, trialEndsAt: null,
+      trialActive: false, trialDaysRemaining: 0, composioConnected: false,
+    };
   }
   const status = String(row.status);
   const expiresAt = Number(row.expires_at);
@@ -232,15 +483,29 @@ export function getStudentStatus(userId: string): StudentStatus {
   }
   const institution = row.institution_id ? getInstitution(String(row.institution_id)) : null;
   const final = expired ? "expired" : status;
+  const verified = final === "active";
+  const trialStartedAt = row.trial_started_at ? Number(row.trial_started_at) : null;
+  const trialEndsAt = row.trial_ends_at ? Number(row.trial_ends_at) : null;
+  const trialActive = Boolean(verified && trialEndsAt && trialEndsAt > now());
+  const trialDaysRemaining = trialActive && trialEndsAt
+    ? Math.max(0, Math.ceil((trialEndsAt - now()) / (24 * 60 * 60 * 1000)))
+    : 0;
   return {
-    verified: final === "active",
+    verified,
     institutionId: row.institution_id ? String(row.institution_id) : null,
     institutionName: institution?.name ?? null,
     verificationMethod: row.verification_method ? (String(row.verification_method) as VerificationMethod) : null,
     institutionEmail: row.institution_email ? String(row.institution_email) : null,
-    verifiedAt: Number(row.verified_at),
-    expiresAt,
+    verifiedAt: row.verified_at ? Number(row.verified_at) : null,
+    expiresAt: row.expires_at ? Number(row.expires_at) : null,
     status: final as StudentStatus["status"],
+    country: institution?.country ?? null,
+    setupCompleted: Boolean(row.setup_completed_at),
+    trialStartedAt,
+    trialEndsAt,
+    trialActive,
+    trialDaysRemaining,
+    composioConnected: Boolean(row.composio_key_enc),
   };
 }
 

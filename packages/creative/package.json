@@ -1,0 +1,35 @@
+{
+  "name": "@ride/creative",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Spec-driven spreadsheet, deck, document and motion-graphics renderer",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --test-force-exit test/*.test.js"
+  },
+  "dependencies": {
+    "@remotion/bundler": "4.0.400",
+    "@remotion/renderer": "4.0.400",
+    "docx": "^9.0.2",
+    "exceljs": "^4.4.0",
+    "pptxgenjs": "^3.12.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "4.0.400"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "typescript": "^5.9.0"
+  }
+}

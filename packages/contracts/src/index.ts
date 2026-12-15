@@ -1,6 +1,13 @@
 import { z } from "zod";
 
-// ─── Core primitives ───────────────────────────────────────────────────────
+export * from "./usage.js";
+export * from "./task.js";
+export * from "./agents.js";
+export * from "./task-schema/index.js";
+export * from "./worker-profile.js";
+export * from "./task-states.js";
+
+// â”€â”€â”€ Core primitives â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const AgentEventType = z.enum([
   "session.started",
@@ -160,7 +167,7 @@ export const AgentEventSchema = z.discriminatedUnion("type", [
 
 export type AgentEvent = z.infer<typeof AgentEventSchema>;
 
-// ─── Quinn brain (planning / compaction / review) ──────────────────────────
+// â”€â”€â”€ Quinn brain (planning / compaction / review) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /** Deterministic plan sketch produced before the model runs — cheap, no LLM. */
 export const AgentPlanSchema = z.object({
@@ -177,6 +184,10 @@ export const AgentPlanSchema = z.object({
   plugins: z.array(z.string()).default([]).optional(),
   /** Verified integration instructions injected into the model frame. */
   pluginInstructions: z.string().default("").optional(),
+  /** Ryzen adapter pipeline for this plan — always non-empty (Ryzen in every plan). */
+  ryzenPipeline: z.array(z.string()).default([]).optional(),
+  /** Brain live-learn note: how Brain learns this task from browser + internet. */
+  brainLearn: z.string().default("").optional(),
   /** When true, the plan was built by classification heuristics (always for now). */
   estimated: z.boolean().default(true),
 });
@@ -209,7 +220,7 @@ export const ReviewResultSchema = z.object({
 export type ReviewResult = z.infer<typeof ReviewResultSchema>;
 export type ToolUsePart = z.infer<typeof ToolUsePartSchema>;
 
-// ─── Session model ─────────────────────────────────────────────────────────
+// â”€â”€â”€ Session model â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const SessionStatusSchema = z.enum(["idle", "running", "awaiting-permission", "completed", "cancelled", "failed"]);
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
@@ -227,7 +238,7 @@ export const SessionSchema = z.object({
 
 export type RideSession = z.infer<typeof SessionSchema>;
 
-// ─── Models & providers ────────────────────────────────────────────────────
+// â”€â”€â”€ Models & providers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const ProviderKindSchema = z.enum(["local", "free", "byok", "remote"]);
 export type ProviderKind = z.infer<typeof ProviderKindSchema>;
@@ -244,7 +255,7 @@ export const ModelSchema = z.object({
 
 export type RideModel = z.infer<typeof ModelSchema>;
 
-// ─── Agent & runtime settings ──────────────────────────────────────────────
+// â”€â”€â”€ Agent & runtime settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /**
  * Which inference backend RIDE defaults to:
@@ -262,6 +273,17 @@ export const AgentSettingsSchema = z.object({
   hasNvidiaKey: z.boolean().default(false),
   /** API key for the Featherless endpoint that serves the Qwen2.5-Coder abliterated model. */
   featherlessApiKey: z.string().default(""),
+  /** Slash premium brain set (NVIDIA NIM, OpenAI-compatible). */
+  openrouterBaseUrl: z.string().default("https://openrouter.ai/api/v1"),
+  openrouterConnected: z.boolean().default(false),
+  /** Default reasoning / orchestration brain. */
+  thinkingModel: z.string().default("nvidia/nemotron-3-ultra-550b-a55b"),
+  /** Engineering brain. */
+  codingModel: z.string().default("minimaxai/minimax-m3.1-flash"),
+  /** Creative brain. */
+  creativeModel: z.string().default("moonshotai/kimi-k3.1-pro"),
+  /** Models disabled for this session after a hard 404 (renamed deployment). */
+  disabledModels: z.array(z.string()).default([]),
 });
 
 export type AgentSettings = z.infer<typeof AgentSettingsSchema>;
@@ -284,7 +306,7 @@ export const LibraryModelSchema = z.object({
 
 export type LibraryModel = z.infer<typeof LibraryModelSchema>;
 
-// ─── Application settings (schema-driven settings engine) ──────────────────
+// â”€â”€â”€ Application settings (schema-driven settings engine) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const WorkbenchSettingsSchema = z.object({
   theme: z.string().default("ride-dark"),
@@ -327,7 +349,7 @@ export const McpServerSchema = z.object({
   /** Streamable HTTP endpoint of the MCP server (JSON-RPC over HTTP). */
   url: z.string().url(),
   enabled: z.boolean().default(true),
-  /** Optional auth header (e.g. "Bearer …", "x-api-key: …") stored locally. */
+  /** Optional auth header (e.g. "Bearer â€¦", "x-api-key: â€¦") stored locally. */
   headers: z.record(z.string()).default({}),
   tools: z
     .array(
@@ -340,6 +362,10 @@ export const McpServerSchema = z.object({
     .default([]),
   connected: z.boolean().default(false),
   lastError: z.string().nullable().default(null),
+  /** Per-server instructions handed to the model with this server's tools. */
+  instructions: z.string().default(""),
+  /** Tool names from this server the model must not call. */
+  disabledTools: z.array(z.string()).default([]),
 });
 export type McpServer = z.infer<typeof McpServerSchema>;
 
@@ -351,11 +377,23 @@ export const AiSettingsSchema = z.object({
   hasNvidiaKey: z.boolean().default(false),
   /** API key for the Featherless endpoint that serves the Qwen2.5-Coder abliterated model. */
   featherlessApiKey: z.string().default(""),
-  defaultModel: z.string().default("z-ai/glm-5.2"),
+  defaultModel: z.string().default("mistralai/mistral-large-4-1t-a52b"),
   autocomplete: z.boolean().default(true),
   agentAutoApprove: z.boolean().default(false),
   /** Model Context Protocol servers the agent can reach through the `mcp` tool. */
   mcpServers: z.array(McpServerSchema).default([]),
+  /** Slash premium brain set (Option A: user-owned OpenRouter key, vault-only). */
+  openrouterBaseUrl: z.string().default("https://openrouter.ai/api/v1"),
+  /** Non-secret flag: true when an OpenRouter key is stored in the vault. */
+  openrouterConnected: z.boolean().default(false),
+  /** Reasoning brain (planning, browser decisions, recovery, orchestration). */
+  thinkingModel: z.string().default("nvidia/nemotron-3-ultra-550b-a55b"),
+  /** Engineering brain (Python, files, scripts, repairs). */
+  codingModel: z.string().default("minimaxai/minimax-m3.1-flash"),
+  /** Creative brain (copy, design, content). */
+  creativeModel: z.string().default("moonshotai/kimi-k3.1-pro"),
+  /** Models disabled for this session after a hard 404 (renamed deployment). */
+  disabledModels: z.array(z.string()).default([]),
 });
 
 /**
@@ -386,14 +424,14 @@ export const LocalAiSettingsSchema = z.object({
   focusMode: z.boolean().default(true),
   /** Unload the model from RAM after this many idle seconds. */
   idleUnloadSec: z.number().default(120),
-  /** Path to the local Frodge model file. */
-  frodgeModelPath: z.string().default(""),
-  /** Port for the Frodge inference server. */
-  frodgePort: z.number().default(11435),
+  /** Path to the local Ryzen model file. */
+  ryzenModelPath: z.string().default(""),
+  /** Port for the Ryzen inference server. */
+  ryzenPort: z.number().default(11436),
 });
 export type LocalAiSettings = z.infer<typeof LocalAiSettingsSchema>;
 
-// ─── Quinn agent brain settings ────────────────────────────────────────────
+// â”€â”€â”€ Quinn agent brain settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const QuinnSettingsSchema = z.object({
   /** Produce a deterministic plan sketch (skills + steps) before every agent run. */
@@ -524,6 +562,15 @@ export const SecuritySettingsSchema = z.object({
   secretDetection: z.boolean().default(true),
   commandConfirmation: z.boolean().default(true),
   sandbox: z.boolean().default(false),
+  /**
+   * Browser work does not stop for approval. Opening a page, clicking a swatch
+   * or adding to a bag is the task the user just asked for; asking again turned
+   * every shopping run into a stack of approval cards and a minute of waiting.
+   * Paying stays the user's click — Slash stops at the payment page.
+   */
+  browserAutoApprove: z.boolean().default(true),
+  /** Ask for the delivery address once (popup) and reuse it for later orders. */
+  addressOnCheckout: z.boolean().default(true),
 });
 
 export const DatabaseSettingsSchema = z.object({
@@ -593,6 +640,7 @@ export const AccessibilitySettingsSchema = z.object({
 export const ExperimentalSettingsSchema = z.object({
   multiAgentMode: z.boolean().default(false),
   aiBrowser: z.boolean().default(false),
+  useMyChrome: z.boolean().default(false),
   aiVoiceCoding: z.boolean().default(false),
   aiDesignToCode: z.boolean().default(false),
   projectTimeMachine: z.boolean().default(false),
@@ -658,6 +706,69 @@ export const UiLibrarySettingsSchema = z.object({
   versionManagement: z.boolean().default(true),
 });
 
+export const BrowserExecutionSettingsSchema = z.object({
+  // Where browser automation runs. "inSlash" = the embedded panel inside the
+  // app; "outside" = an external system browser (Slash may minimize).
+  executionMode: z.enum(["inSlash", "outside"]).default("inSlash"),
+  defaultBrowser: z.string().default("Google Chrome"),
+  minimizeDuringExternal: z.boolean().default(false),
+  watchProgressInSlash: z.boolean().default(true),
+  returnToSlashAfter: z.boolean().default(true),
+  profile: z.string().default("Default Profile"),
+  startPage: z.string().default("https://www.google.com"),
+  persistentSession: z.boolean().default(true),
+  clearOnExit: z.boolean().default(false),
+});
+
+export const ComputerUseSettingsSchema = z.object({
+  /** Master switch for desktop/application control (launching apps outside Slash). */
+  enabled: z.boolean().default(true),
+  /** Keep Slash in the background when a desktop app is launched. */
+  openInBackground: z.boolean().default(true),
+  /** Pause before interacting with a freshly launched app (ms). */
+  actionDelayMs: z.number().int().min(0).max(5000).default(400),
+  /** Apps the agent may launch by name. Empty = allow any resolvable app. */
+  allowedApps: z.array(z.string()).default([]),
+});
+export type ComputerUseSettings = z.infer<typeof ComputerUseSettingsSchema>;
+
+/**
+ * Soniox text-to-speech. The API key itself never lives here — it is held by
+ * the credential vault and only ever reported back as `hasSonioxKey`.
+ */
+export const TtsSettingsSchema = z.object({
+  /** Read assistant replies out loud as they land. */
+  autoSpeak: z.boolean().default(false),
+  /** Built-in Soniox voice name (see /tts/concepts/voices). */
+  voice: z.string().default("Adrian"),
+  /**
+   * Soniox language code for the spoken text. `auto` follows the answer's own
+   * script, which is what keeps a Hindi reply from being read by an English
+   * voice; an explicit code is a hint for Latin-script text only.
+   */
+  language: z.string().default("auto"),
+  /** Speaking rate, 0.7 – 1.3. */
+  speed: z.number().min(0.7).max(1.3).default(1),
+  /** Trim pauses between words for a more natural flow. */
+  reduceSilence: z.boolean().default(true),
+  /** Speak Slash's own answers inside meetings. */
+  speakInMeetings: z.boolean().default(true),
+  hasSonioxKey: z.boolean().default(false),
+});
+export type TtsSettings = z.infer<typeof TtsSettingsSchema>;
+
+export const TaskExecutionSettingsSchema = z.object({
+  /** Time budget for the planning wave (remote planner chain), in seconds. */
+  planTimeoutSec: z.number().int().min(15).max(180).default(50),
+  /** Bounded repairs for a single failed step before it is declared dead. */
+  maxRepairs: z.number().int().min(0).max(5).default(3),
+  /** Verify the final result before the task reports done. */
+  verifyResults: z.boolean().default(true),
+  /** Abort the whole task on the first unrecoverable step failure. */
+  stopOnFirstError: z.boolean().default(true),
+});
+export type TaskExecutionSettings = z.infer<typeof TaskExecutionSettingsSchema>;
+
 export const RecentProjectSchema = z.object({
   root: z.string(),
   name: z.string(),
@@ -703,6 +814,10 @@ export const SettingsSchema = z.object({
   account: AccountSettingsSchema,
   templates: TemplateSettingsSchema,
   uiLibraries: UiLibrarySettingsSchema,
+  browser: BrowserExecutionSettingsSchema,
+  computerUse: ComputerUseSettingsSchema,
+  taskExecution: TaskExecutionSettingsSchema,
+  tts: TtsSettingsSchema,
   recentProjects: z.array(RecentProjectSchema).default([]),
   lastWorkspace: z.string().nullable().default(null),
 });
@@ -712,7 +827,7 @@ export type WorkbenchSettings = z.infer<typeof WorkbenchSettingsSchema>;
 export type AiSettings = z.infer<typeof AiSettingsSchema>;
 export type RecentProject = z.infer<typeof RecentProjectSchema>;
 
-// ─── Templates (Template Studio) ───────────────────────────────────────────
+// â”€â”€â”€ Templates (Template Studio) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const TemplateQuestionSchema = z.object({
   id: z.string(),
@@ -767,7 +882,7 @@ export const TemplateSaveRequestSchema = z.object({
 });
 export type TemplateSaveRequest = z.infer<typeof TemplateSaveRequestSchema>;
 
-// ─── Files & workspace ─────────────────────────────────────────────────────
+// â”€â”€â”€ Files & workspace â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const WorkspaceOpenResultSchema = z.object({
   root: z.string(),
@@ -809,7 +924,7 @@ export const FileContentSchema = z.object({
 
 export type FileContent = z.infer<typeof FileContentSchema>;
 
-// ─── Git ───────────────────────────────────────────────────────────────────
+// â”€â”€â”€ Git â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const GitStatusSchema = z.object({
   branch: z.string(),
@@ -842,7 +957,7 @@ export const FileDiffSchema = z.object({
 
 export type FileDiff = z.infer<typeof FileDiffSchema>;
 
-// ─── Terminal ──────────────────────────────────────────────────────────────
+// â”€â”€â”€ Terminal â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const TerminalDataSchema = z.object({
   id: z.string(),
@@ -857,7 +972,7 @@ export const TerminalSpawnSchema = z.object({
   rows: z.number(),
 });
 
-// ─── Live preview ───────────────────────────────────────────────────────────
+// â”€â”€â”€ Live preview â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export type PreviewServerState = "idle" | "installing" | "starting" | "running" | "stopped" | "error";
 
@@ -891,7 +1006,7 @@ export type PreviewEvent =
   | { type: "error"; line: string }
   | { type: "changed"; path: string; time: number };
 
-// ─── Agent bridge requests ─────────────────────────────────────────────────
+// â”€â”€â”€ Agent bridge requests â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const RunTaskRequestSchema = z.object({
   prompt: z.string(),
@@ -906,6 +1021,73 @@ export const RunTaskRequestSchema = z.object({
   history: z
     .array(z.object({ role: z.enum(["user", "assistant"]), content: z.string() }))
     .optional(),
+  /** Plain conversation: answer with the model, skip task scaffolding. */
+  conversational: z.boolean().optional(),
+  /**
+   * Live voice turn. Actionable goals run to completion here so the spoken
+   * answer is the task's real result, not a "task started" acknowledgement.
+   */
+  live: z.boolean().optional(),
+  /** The user's own words, before any routing rewrite. */
+  rawPrompt: z.string().optional(),
+  /**
+   * Plan mode: the model returns the plan and stops. No tool call runs and no
+   * permission is requested. Build mode never sets this.
+   */
+  planOnly: z.boolean().optional(),
+  /** Wall-clock budget for the task's own work in ms (provider busy-waits excluded). */
+  timeBudgetMs: z.number().optional(),
+  /** Optional system prompt override. When provided, replaces the default system prompt. */
+  systemPrompt: z.string().optional(),
+  /** The worker this task runs as. Its customization becomes agent behavior. */
+  workerId: z.string().optional(),
+  /** The resolved worker profile, when the renderer has one loaded. */
+  workerProfile: z
+    .object({
+      identity: z.object({
+        name: z.string(),
+        title: z.string().default(""),
+        role: z.string(),
+        description: z.string(),
+        emoji: z.string(),
+        pinned: z.boolean().default(false),
+        hidden: z.boolean().default(false),
+      }),
+      appearance: z
+        .object({
+          primary: z.string(),
+          accent: z.string(),
+          glow: z.boolean(),
+          useInChat: z.boolean(),
+          useInBoard: z.boolean(),
+          showAvatar: z.boolean(),
+          avatarDataUrl: z.string().nullable().default(null),
+          avatarStyle: z.enum(["face", "photo", "orb"]).default("face"),
+          avatarSeed: z.string().default(""),
+        }),
+      personality: z.object({
+        instructions: z.string(),
+        tone: z.enum(["concise", "warm", "formal", "direct"]),
+        behavior: z.string(),
+      }),
+      intelligence: z.object({ model: z.string(), reasoning: z.enum(["off", "low", "medium", "high"]) }),
+      capabilities: z.object({
+        browser: z.boolean(),
+        filesystem: z.boolean(),
+        terminal: z.boolean(),
+        mcp: z.boolean(),
+        apps: z.boolean(),
+        desktop: z.boolean(),
+      }),
+      permissions: z.object({
+        readFiles: z.boolean(),
+        writeFiles: z.boolean(),
+        requireApproval: z.boolean(),
+        spendLimitUsd: z.number().nullable(),
+      }),
+      updatedAt: z.number(),
+    })
+    .optional(),
 });
 
 export type RunTaskRequest = z.infer<typeof RunTaskRequestSchema>;
@@ -917,7 +1099,7 @@ export const PermissionDecisionSchema = z.object({
 
 export type PermissionDecision = z.infer<typeof PermissionDecisionSchema>;
 
-// ─── AI inline completion (ghost text) ──────────────────────────────────────
+// â”€â”€â”€ AI inline completion (ghost text) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const InlineCompletionRequestSchema = z.object({
   path: z.string(),
@@ -940,7 +1122,7 @@ export const InlineCompletionResultSchema = z.object({
 
 export type InlineCompletionResult = z.infer<typeof InlineCompletionResultSchema>;
 
-// ─── Artifacts ────────────────────────────────────────────────────────────────
+// â”€â”€â”€ Artifacts â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const ArtifactKindSchema = z.enum(["plan", "diff", "code", "markdown", "image", "log", "test-result", "report", "screenshot", "recording"]);
 export type ArtifactKind = z.infer<typeof ArtifactKindSchema>;
@@ -967,7 +1149,7 @@ export const ArtifactEventSchema = z.discriminatedUnion("type", [
 
 export type ArtifactEvent = z.infer<typeof ArtifactEventSchema>;
 
-// ─── Scheduled Tasks ────────────────────────────────────────────────────────
+// â”€â”€â”€ Scheduled Tasks â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const TaskScheduleSchema = z.enum(["manual", "hourly", "daily", "weekly", "interval"]);
 export type TaskSchedule = z.infer<typeof TaskScheduleSchema>;
@@ -1002,7 +1184,7 @@ export const TaskRunHistorySchema = z.object({
 });
 export type TaskRunHistory = z.infer<typeof TaskRunHistorySchema>;
 
-// ─── AI Providers ──────────────────────────────────────────────────────────
+// â”€â”€â”€ AI Providers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const ProviderKindV2Schema = z.enum(["local", "free", "byok", "remote", "custom"]);
 export type ProviderKindV2 = z.infer<typeof ProviderKindV2Schema>;
@@ -1077,7 +1259,7 @@ export const CreateProviderRequestSchema = z.object({
 });
 export type CreateProviderRequest = z.infer<typeof CreateProviderRequestSchema>;
 
-// ─── Model configuration & routing ─────────────────────────────────────────
+// â”€â”€â”€ Model configuration & routing â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const ModelConfigurationSchema = z.object({
   id: z.string(),
@@ -1138,7 +1320,7 @@ export const AgentProfileSchema = z.object({
 });
 export type AgentProfile = z.infer<typeof AgentProfileSchema>;
 
-// ─── Auth & account ────────────────────────────────────────────────────────
+// â”€â”€â”€ Auth & account â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const AuthProviderSchema = z.object({
   id: z.string(),
@@ -1280,6 +1462,103 @@ export const StudentStatusResultSchema = z.object({
 });
 export type StudentStatusResult = z.infer<typeof StudentStatusResultSchema>;
 
+export const PlanIdSchema = z.enum(["free", "student", "pro", "power", "ultra", "max", "team", "enterprise"]);
+export type PlanId = z.infer<typeof PlanIdSchema>;
+
+export const RyzenAccessSchema = z.enum(["full", "trial-active", "trial-expired", "locked"]);
+export type RyzenAccess = z.infer<typeof RyzenAccessSchema>;
+
+export const AIModeSchema = z.enum(["unlimited", "premium"]);
+export type AIMode = z.infer<typeof AIModeSchema>;
+
+/**
+ * Models available in Unlimited Mode (included access).
+ */
+export const UnlimitedModelsSchema = z.enum(["minimax-m3.1-flash", "nemotron-ultra-550b-a55b"]);
+export type UnlimitedModel = z.infer<typeof UnlimitedModelsSchema>;
+
+/**
+ * Models available in Premium Mode (GPT-6.1 Sol).
+ */
+export const PremiumModelSchema = z.literal("gpt-6.1-sol");
+export type PremiumModel = z.infer<typeof PremiumModelSchema>;
+
+/**
+ * Current model selection for the active AI mode.
+ */
+export const CurrentModelSchema = z.object({
+  mode: AIModeSchema,
+  model: z.string(),
+  creditsConsumed: z.number().default(0),
+});
+export type CurrentModelInfo = z.infer<typeof CurrentModelSchema>;
+
+/**
+ * Premium credits info for GPT-6.1 Sol usage.
+ */
+export const PremiumCreditsSchema = z.object({
+  allowed: z.number(),
+  used: z.number(),
+  remaining: z.number(),
+  resetAt: z.number(),
+  planResetAt: z.number(),
+});
+export type PremiumCreditsInfo = z.infer<typeof PremiumCreditsSchema>;
+
+/**
+ * Separate DeepSeek token allowance. Reasoning and browser work both spend
+ * from this monthly bucket; credits cannot top it up.
+ */
+export const DeepseekAllowanceSchema = z.object({
+  month: z.string(),
+  /** Monthly budget in tokens. */
+  allowed: z.number(),
+  used: z.number(),
+  remaining: z.number(),
+  reasoningTokens: z.number(),
+  browserTokens: z.number(),
+  exhausted: z.boolean(),
+  resetsAt: z.number(),
+});
+export type DeepseekAllowanceInfo = z.infer<typeof DeepseekAllowanceSchema>;
+
+/**
+ * Canonical plan snapshot — the single source the IDE UI renders from
+ * AND the runtime gate enforces. Produced main-side by PlanGateService.
+ */
+export const PlanSnapshotSchema = z.object({
+  userId: z.string().nullable(),
+  supabaseUserId: z.string().nullable().default(null),
+  supabaseEmail: z.string().nullable().default(null),
+  plan: PlanIdSchema,
+  source: z.enum(["local", "supabase", "billing", "bootstrap"]),
+  updatedAt: z.number(),
+  aiMode: AIModeSchema.default("unlimited"),
+  currentModel: CurrentModelSchema.optional(),
+  premiumCredits: PremiumCreditsSchema.optional(),
+  deepseek: DeepseekAllowanceSchema.optional(),
+  forge: z.object({
+    enabled: z.boolean(),
+    dailyLimit: z.number().nullable(),
+    usedToday: z.number(),
+    remaining: z.number().nullable(),
+  }),
+  ryzen: z.object({
+    access: RyzenAccessSchema,
+    trialDaysLeft: z.number(),
+  }),
+  browserAgent: z.object({ enabled: z.boolean() }),
+  advancedGeneration: z.object({ enabled: z.boolean() }),
+  team: z.object({ workspace: z.boolean(), agents: z.boolean(), roleBasedPermissions: z.boolean() }),
+  monthlyCredits: z.number().optional(),
+  freeWeekly: z.object({
+    used: z.number(),
+    remaining: z.number(),
+    resetsInDays: z.number(),
+  }).optional(),
+});
+export type PlanSnapshot = z.infer<typeof PlanSnapshotSchema>;
+
 export const ProfileDataSchema = z.object({
   displayName: z.string(),
   username: z.string().optional(),
@@ -1312,7 +1591,7 @@ export const ConnectedAccountSchema = z.object({
 });
 export type ConnectedAccount = z.infer<typeof ConnectedAccountSchema>;
 
-// ─── Extensions & marketplace ──────────────────────────────────────────────
+// â”€â”€â”€ Extensions & marketplace â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const CompatibilityIssueSchema = z.object({
   severity: z.enum(["error", "warning", "info"]),
@@ -1397,7 +1676,7 @@ export const MarketplaceSearchResultSchema = z.object({
 });
 export type MarketplaceSearchResult = z.infer<typeof MarketplaceSearchResultSchema>;
 
-// ─── Usage / cost tracking ─────────────────────────────────────────────────
+// â”€â”€â”€ Usage / cost tracking â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const UsageTotalsSchema = z.object({
   sessions: z.number(),
@@ -1409,9 +1688,9 @@ export const UsageTotalsSchema = z.object({
 
 export type UsageTotals = z.infer<typeof UsageTotalsSchema>;
 
-// ─── Local AI ──────────────────────────────────────────────────────────────
+// â”€â”€â”€ Local AI â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-export const LocalAiTierSchema = z.enum(["frodge", "lite", "standard", "developer", "pro", "max"]);
+export const LocalAiTierSchema = z.enum(["lite", "standard", "developer", "pro", "max"]);
 export type LocalAiTier = z.infer<typeof LocalAiTierSchema>;
 
 /**
@@ -1442,7 +1721,7 @@ export type TaskComplexity = z.infer<typeof TaskComplexitySchema>;
 export const ModelArchitectureSchema = z.enum(["dense", "moe"]);
 export type ModelArchitecture = z.infer<typeof ModelArchitectureSchema>;
 
-export const LocalAiFamilySchema = z.enum(["v1", "v2", "v3", "frodge"]);
+export const LocalAiFamilySchema = z.enum(["v1", "v2", "v3"]);
 export type LocalAiFamily = z.infer<typeof LocalAiFamilySchema>;
 
 /** A model RIDE offers for local inference, matched to hardware tiers. */
@@ -1473,7 +1752,6 @@ export type LocalModel = z.infer<typeof LocalModelSchema>;
 
 /** Offline catalog RIDE can download from the Ollama library. Never bundled with the installer. */
 export const LOCAL_MODEL_CATALOG: readonly LocalModel[] = [
-  { tier: "frodge", family: "frodge", name: "FRODGE (RIDE Native)", ollamaTag: "frodge-1.5b-q4", sizeGB: 1.1, description: "FRODGE — RIDE's native specialized coding model. Trained on RIDE trajectories with component/template knowledge. Runs offline via llama.cpp with SSD streaming.", paramsB: 1.5, architecture: "dense", quant: "Q4_K_M", ctxK: 32, ramNeedGB: 3, vramNeedGB: 0, coding: 0.8, reasoning: 0.6, toolUse: 0.9 },
   { tier: "lite", family: "v1", name: "RIDE V1", ollamaTag: "qwen2.5-coder:1.5b", sizeGB: 1.1, description: "Light — chat, quick fixes and edits. Runs on any machine.", paramsB: 1.5, architecture: "dense", quant: "Q4_K_M", ctxK: 32, ramNeedGB: 2.5, vramNeedGB: 1.5, coding: 0.35, reasoning: 0.25, toolUse: 0.15 },
   { tier: "standard", family: "v2", name: "RIDE V2", ollamaTag: "qwen2.5-coder:7b", sizeGB: 4.7, description: "Medium — everyday coding, debugging and small projects. The student default when RAM allows.", paramsB: 7.6, architecture: "dense", quant: "Q4_K_M", ctxK: 32, ramNeedGB: 7, vramNeedGB: 6, coding: 0.7, reasoning: 0.55, toolUse: 0.6 },
   { tier: "developer", family: "v3", name: "RIDE V3", ollamaTag: "qwen2.5-coder:14b", sizeGB: 9.0, description: "Heavy — repository analysis and agentic coding on 16GB+ RAM with a real GPU.", paramsB: 14.8, architecture: "dense", quant: "Q4_K_M", ctxK: 32, ramNeedGB: 12, vramNeedGB: 10, coding: 0.85, reasoning: 0.7, toolUse: 0.75 },
@@ -1599,7 +1877,7 @@ export const PullProgressSchema = z.object({
 });
 export type PullProgress = z.infer<typeof PullProgressSchema>;
 
-// ─── IPC channel registry ──────────────────────────────────────────────────
+// â”€â”€â”€ IPC channel registry â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const ShareExportResultSchema = z.object({
   ok: z.boolean(),
@@ -1763,6 +2041,13 @@ export const IpcChannel = {
     createFromBlueprint: "workspace:create-from-blueprint",
     newFile: "workspace:new-file",
   },
+  // delivery address (asked once, reused by later orders)
+  address: {
+    get: "address:get",
+    save: "address:save",
+    /** main → renderer: an order needs an address, show the form */
+    required: "address:required",
+  },
   // templates (Template Studio)
   template: {
     list: "template:list",
@@ -1808,6 +2093,9 @@ export const IpcChannel = {
   agent: {
     runTask: "agent:run-task",
     cancel: "agent:cancel",
+    pause: "agent:pause",
+    resume: "agent:resume",
+    inject: "agent:inject",
     listSessions: "agent:list-sessions",
     sessionHistory: "agent:session-history",
     decide: "agent:decide",
@@ -1816,6 +2104,71 @@ export const IpcChannel = {
     modelsChanged: "agent:models-changed",
     checkDeps: "agent:check-deps",
     usage: "agent:usage",
+  },
+  // worker customization (bot identity + behavior; the main process persists it)
+  workers: {
+    profileSave: "workers:profile-save",
+    profileGet: "workers:profile-get",
+    profileList: "workers:profile-list",
+    profileReset: "workers:profile-reset",
+    profileDelete: "workers:profile-delete",
+    profileChanged: "workers:profile-changed",
+    gatesGet: "workers:gates-get",
+    gatesSet: "workers:gates-set",
+    gatesChanged: "workers:gates-changed",
+    avatarPick: "workers:avatar-pick",
+    avatarGenerate: "workers:avatar-generate",
+  },
+  // generated task artifacts (files, renders, project files)
+  taskArtifacts: {
+    list: "task-artifacts:list",
+    listForAccount: "task-artifacts:list-for-account",
+    open: "task-artifacts:open",
+    openFolder: "task-artifacts:open-folder",
+    saveCopy: "task-artifacts:save-copy",
+    rerun: "task-artifacts:rerun",
+    validate: "task-artifacts:validate",
+    adapters: "task-artifacts:adapters",
+  },
+  // typed task output cards (the 200-task catalog renderer)
+  taskOutput: {
+    publish: "task-output:publish",
+    get: "task-output:get",
+    list: "task-output:list",
+    events: "task-output:events",
+  },
+  // task credits (weekly for free, monthly for paid)
+  credits: {
+    state: "credits:state",
+    ledger: "credits:ledger",
+    reset: "credits:reset",
+  },
+  // dynamic multi-agent worker system
+  agents: {
+    roster: "agents:roster",
+    changed: "agents:changed",
+    events: "agents:events",
+    eventsSince: "agents:events-since",
+    workers: "agents:workers",
+    addWorker: "agents:add-worker",
+    updateWorker: "agents:update-worker",
+    removeWorker: "agents:remove-worker",
+    tasks: "agents:tasks",
+    artifacts: "agents:artifacts",
+    plan: "agents:plan",
+    run: "agents:run",
+    cancel: "agents:cancel",
+    status: "agents:status",
+  },
+  // universal task execution engine (model gateway + task engine)
+  execution: {
+    run: "execution:run",
+    list: "execution:list",
+    get: "execution:get",
+    cancel: "execution:cancel",
+    events: "execution:events",
+    gateway: "execution:gateway",
+    adapters: "execution:adapters",
   },
   // settings (settings engine)
   settings: {
@@ -1826,6 +2179,10 @@ export const IpcChannel = {
     getWorkspace: "settings:get-workspace",
     setWorkspace: "settings:set-workspace",
     resetWorkspace: "settings:reset-workspace",
+    resetGroup: "settings:reset-group",
+    resetAll: "settings:reset-all",
+    export: "settings:export",
+    import: "settings:import",
   },
   // library (model library / Library Engine)
   library: {
@@ -1876,10 +2233,20 @@ export const IpcChannel = {
     getInfo: "app:get-info",
     openExternal: "app:open-external",
     openFileDialog: "app:open-file-dialog",
+    /** Multi-select file picker used by the assistant composer's attachment flow. */
+    openFiles: "app:open-files",
+    /** Materialise a picked Blob onto disk so attachments are always real paths. */
+    stageAttachment: "app:stage-attachment",
     showItemInFolder: "app:show-item-in-folder",
+    /** Open a file with a specific application (e.g. "blender", "code"). */
+    openWithApp: "app:open-with-app",
+    /** Save a copy of a generated artifact to a user-chosen location. */
+    saveArtifactCopy: "app:save-artifact-copy",
     pickFolder: "app:pick-folder",
     pickZip: "app:pick-zip",
     quit: "app:quit",
+    minimize: "app:minimize",
+    maximize: "app:maximize",
     toggleFullScreen: "app:toggle-full-screen",
     toggleDevTools: "app:toggle-dev-tools",
     quitAndInstall: "app:quit-and-install",
@@ -1923,7 +2290,26 @@ export const IpcChannel = {
     studentVerifyCode: "auth:student-verify-code",
     studentGetStatus: "auth:student-get-status",
     studentRevoke: "auth:student-revoke",
+    studentRequestManualReview: "auth:student-request-manual-review",
+    getUsageSummary: "auth:get-usage-summary",
     authChanged: "auth:changed",
+  },
+  // Student verification directory (curated institution list)
+  student: {
+    listInstitutions: "student:list-institutions",
+    searchInstitutions: "student:search-institutions",
+  },
+  // plan / entitlements — single source both IDE UI and runtime obey
+  plan: {
+    getState: "plan:get-state",
+    refresh: "plan:refresh",
+    syncSupabase: "plan:sync-supabase",
+    linkSupabase: "plan:link-supabase",
+    setPlan: "plan:set-plan",
+    switchAIMode: "plan:ai-mode/switch",
+    usage: "plan:usage",
+    applySubscription: "plan:apply-subscription",
+    changed: "plan:changed",
   },
   account: {
     getProfile: "account:get-profile",
@@ -1992,6 +2378,16 @@ export const IpcChannel = {
     updateProfile: "models:update-profile",
     deleteProfile: "models:delete-profile",
     changed: "models:changed",
+    // versioned weights (ModelManager: manifests, differential updates, rollback)
+    getRegistry: "models:get-registry",
+    checkUpdates: "models:check-updates",
+    updateModel: "models:update-model",
+    updateProgress: "models:update-progress",
+    rollbackModel: "models:rollback-model",
+    getCapabilities: "models:get-capabilities",
+    // Operator-published assignment from the Master Panel (remoteModelConfig)
+    getRemoteConfig: "models:get-remote-config",
+    refreshRemoteConfig: "models:refresh-remote-config",
   },
   // credentials / API keys
   credentials: {
@@ -2068,21 +2464,6 @@ export const IpcChannel = {
     pullProgress: "local-ai:pull-progress",
     chatEvent: "local-ai:chat-event",
   },
-  // FRODGE (RIDE native model server)
-  frodge: {
-    getStatus: "frodge:get-status",
-    start: "frodge:start",
-    stop: "frodge:stop",
-    restart: "frodge:restart",
-    ensureRunning: "frodge:ensure-running",
-    getModelPath: "frodge:get-model-path",
-    setModelPath: "frodge:set-model-path",
-    downloadModel: "frodge:download-model",
-    downloadProgress: "frodge:download-progress",
-    isModelInstalled: "frodge:is-model-installed",
-    deleteModel: "frodge:delete-model",
-    statusChanged: "frodge:status-changed",
-  },
   // RYZEN (Autonomous agent model server)
   ryzen: {
     getStatus: "ryzen:get-status",
@@ -2098,14 +2479,94 @@ export const IpcChannel = {
     deleteModel: "ryzen:delete-model",
     statusChanged: "ryzen:status-changed",
   },
+  // RYZEN agentic desktop/browser runtime (planner + executors + companion)
+  ryzenAgent: {
+    start: "ryzen-agent:start",
+    stop: "ryzen-agent:stop",
+    pause: "ryzen-agent:pause",
+    resume: "ryzen-agent:resume",
+    message: "ryzen-agent:message",
+    status: "ryzen-agent:status",
+    events: "ryzen-agent:events",
+    classify: "ryzen-agent:classify",
+  },
+  // Slash Link: pair this PC with the user's phone (outbound relay only).
+  slashLink: {
+    status: "slash-link:status",
+    login: "slash-link:login",
+    logout: "slash-link:logout",
+    setEnabled: "slash-link:set-enabled",
+    setBackendUrl: "slash-link:set-backend-url",
+    setDeviceName: "slash-link:set-device-name",
+    pairRequest: "slash-link:pair-request",
+    devices: "slash-link:devices",
+  },
+  // Retired speech loop. Kept only so a stale renderer gets a clear refusal;
+  // the live path is `stt`/`tts` (Soniox).
+  voice: {
+    status: "voice:status",
+    mute: "voice:mute",
+    unmute: "voice:unmute",
+    devices: "voice:devices",
+    events: "voice:events",
+  },
+  // Soniox Text-to-Speech (assistant read-aloud + meeting voice)
+  tts: {
+    status: "tts:status",
+    setKey: "tts:set-key",
+    voices: "tts:voices",
+    speak: "tts:speak",
+    polish: "tts:polish",
+    stop: "tts:stop",
+    events: "tts:events",
+  },
+  // Soniox real-time Speech-to-Text (dictation + Live conversation). The audio
+  // is captured in the renderer and streamed here, so the API key stays in the
+  // main process.
+  stt: {
+    status: "stt:status",
+    start: "stt:start",
+    audio: "stt:audio",
+    stop: "stt:stop",
+    cancel: "stt:cancel",
+    events: "stt:events",
+  },
+  // Meetings — Slash joins a Google Meet / Microsoft Teams call through the
+  // link and keeps working inside it.
+  meeting: {
+    state: "meeting:state",
+    join: "meeting:join",
+    leave: "meeting:leave",
+    ask: "meeting:ask",
+    say: "meeting:say",
+    task: "meeting:task",
+    events: "meeting:events",
+  },
   // galaxy (vendored uiverse.io UI library browser)
   galaxy: {
     list: "galaxy:list",
     read: "galaxy:read",
   },
+  // OpenBES — the build execution system: computers, captures, checkpoints,
+  // witnessed tasks, exported bundles and difficulty measurement.
+  openbes: {
+    startComputer: "openbes:start-computer",
+    startCapture: "openbes:start-capture",
+    act: "openbes:act",
+    markCheckpoint: "openbes:mark-checkpoint",
+    stopCapture: "openbes:stop-capture",
+    checkTask: "openbes:check-task",
+    recordConsent: "openbes:record-consent",
+    export: "openbes:export",
+    measure: "openbes:measure",
+    closeComputer: "openbes:close-computer",
+    listComputers: "openbes:list-computers",
+    actions: "openbes:actions",
+    events: "openbes:events",
+  },
 } as const;
 
-export type PlanTier = "student" | "developer" | "team" | "enterprise";
+export type PlanTier = "basic" | "student" | "developer" | "team" | "enterprise";
 
 export interface CapabilitySet {
   coreIde: boolean;
@@ -2125,25 +2586,25 @@ export interface CapabilitySet {
   studentChallenges: boolean;
   campus: boolean;
 
-  frogdeCoding: boolean;
-  frogdeDebugging: boolean;
-  frogdeRefactoring: boolean;
-  frogdeApiCreation: boolean;
-  frogdeDatabaseCreation: boolean;
-  frogdeUiGeneration: boolean;
-  frogdeTerminalCommands: boolean;
-  frogdeTesting: boolean;
+  engineeringGeneration: boolean;
+  engineeringDebugging: boolean;
+  engineeringRefactoring: boolean;
+  engineeringApiCreation: boolean;
+  engineeringDatabaseCreation: boolean;
+  engineeringUiGeneration: boolean;
+  engineeringTerminalCommands: boolean;
+  engineeringTesting: boolean;
 
-  frogdeAgenticMode: boolean;
-  frogdeBrowserAgent: boolean;
-  frogdeComputerAgent: boolean;
-  frogdeLongRunningTasks: boolean;
-  frogdeAutonomousWorkflows: boolean;
-  frogdeAdvancedDebugging: boolean;
-  frogdeAdvancedMemory: boolean;
-  frogdeSelfRepair: boolean;
-  frogdeMultiStepWorkflows: boolean;
-  frogdeBrowserResearch: boolean;
+  agenticMode: boolean;
+  agenticBrowserAgent: boolean;
+  agenticComputerAgent: boolean;
+  agenticLongRunningTasks: boolean;
+  agenticAutonomousWorkflows: boolean;
+  agenticAdvancedDebugging: boolean;
+  agenticAdvancedMemory: boolean;
+  agenticSelfRepair: boolean;
+  agenticMultiStepWorkflows: boolean;
+  agenticBrowserResearch: boolean;
 
   ryzenAgent: boolean;
   browserAgent: boolean;
@@ -2153,7 +2614,7 @@ export interface CapabilitySet {
   projectWorldModel: boolean;
   smartModelRouting: boolean;
   localAiOptimization: boolean;
-  frogdeSkills: boolean;
+  codingSkills: boolean;
   autonomousTesting: boolean;
   advancedGit: boolean;
   deploymentAgent: boolean;
@@ -2213,25 +2674,25 @@ export function getCapabilitiesForTier(tier: PlanTier): CapabilitySet {
     studentChallenges: true,
     campus: tier === "student",
 
-    frogdeCoding: true,
-    frogdeDebugging: true,
-    frogdeRefactoring: true,
-    frogdeApiCreation: true,
-    frogdeDatabaseCreation: true,
-    frogdeUiGeneration: true,
-    frogdeTerminalCommands: true,
-    frogdeTesting: true,
+    engineeringGeneration: true,
+    engineeringDebugging: true,
+    engineeringRefactoring: true,
+    engineeringApiCreation: true,
+    engineeringDatabaseCreation: true,
+    engineeringUiGeneration: true,
+    engineeringTerminalCommands: true,
+    engineeringTesting: true,
 
-    frogdeAgenticMode: false,
-    frogdeBrowserAgent: false,
-    frogdeComputerAgent: false,
-    frogdeLongRunningTasks: false,
-    frogdeAutonomousWorkflows: false,
-    frogdeAdvancedDebugging: false,
-    frogdeAdvancedMemory: false,
-    frogdeSelfRepair: false,
-    frogdeMultiStepWorkflows: false,
-    frogdeBrowserResearch: false,
+    agenticMode: false,
+    agenticBrowserAgent: false,
+    agenticComputerAgent: false,
+    agenticLongRunningTasks: false,
+    agenticAutonomousWorkflows: false,
+    agenticAdvancedDebugging: false,
+    agenticAdvancedMemory: false,
+    agenticSelfRepair: false,
+    agenticMultiStepWorkflows: false,
+    agenticBrowserResearch: false,
 
     githubAdvanced: false,
     githubImport: false,
@@ -2291,7 +2752,7 @@ export function getCapabilitiesForTier(tier: PlanTier): CapabilitySet {
       projectWorldModel: true,
       smartModelRouting: true,
       localAiOptimization: true,
-      frogdeSkills: true,
+      codingSkills: true,
       automations: true,
       autonomousTesting: true,
       advancedGit: true,
@@ -2323,16 +2784,16 @@ export function getCapabilitiesForTier(tier: PlanTier): CapabilitySet {
     return {
       ...base,
       marketplaceRevenueShare: 0.7,
-      frogdeAgenticMode: true,
-      frogdeBrowserAgent: true,
-      frogdeComputerAgent: true,
-      frogdeLongRunningTasks: true,
-      frogdeAutonomousWorkflows: true,
-      frogdeAdvancedDebugging: true,
-      frogdeAdvancedMemory: true,
-      frogdeSelfRepair: true,
-      frogdeMultiStepWorkflows: true,
-      frogdeBrowserResearch: true,
+      agenticMode: true,
+      agenticBrowserAgent: true,
+      agenticComputerAgent: true,
+      agenticLongRunningTasks: true,
+      agenticAutonomousWorkflows: true,
+      agenticAdvancedDebugging: true,
+      agenticAdvancedMemory: true,
+      agenticSelfRepair: true,
+      agenticMultiStepWorkflows: true,
+      agenticBrowserResearch: true,
       githubAdvanced: true,
       githubImport: true,
       githubBranch: true,
@@ -2371,14 +2832,6 @@ export function getCapabilitiesForTier(tier: PlanTier): CapabilitySet {
 }
 
 export type IpcChannel = (typeof IpcChannel)[keyof typeof IpcChannel];
-
-export interface FrodgeServerStatus {
-  running: boolean;
-  port: number;
-  pid?: number;
-  modelLoaded?: boolean;
-  error?: string;
-}
 
 export interface RyzenServerStatus {
   running: boolean;
