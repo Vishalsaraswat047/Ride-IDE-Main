@@ -45,6 +45,18 @@ import {
 import { getExecution, listExecutions, publicExecution } from "./executor.js";
 import { composioConfigured, executeComposioTool, ComposioError } from "./composio.js";
 import { nangoConfigured, executeNangoProxy, NangoError } from "./nango.js";
+import {
+  appKey,
+  ComposioConnectError,
+  createComposioConnectLink,
+  createNangoConnectSession,
+  getCloudCatalog,
+  listComposioConnectedAccounts,
+  listComposioTools,
+  listNangoIntegrations,
+  NangoConnectError,
+  searchCloudApps,
+} from "./providerCatalog.js";
 import { getAdapter } from "./adapters.js";
 import { allManifests, catalogTargets } from "./manifests.js";
 import { plannedCatalogPage, plannedCategoryCounts } from "./plannedCatalog.js";
@@ -198,6 +210,119 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     configured: nangoConfigured(),
   }));
 
+  // ── Unified cloud provider catalog (Composio + Nango) ─────────────────
+  // One row per app; when the same app exists in both providers the row
+  // keeps the provider with the most tools. Appended to the mobile catalog
+  // as well, so the app's connector list shows every lane.
+  app.get("/api/connect/providers/apps", async (req) => {
+    const q = req.query as { q?: string; provider?: string; limit?: string; offset?: string; excludeMobile?: string };
+    const page = await searchCloudApps({
+      q: q.q,
+      provider: q.provider,
+      limit: Number(q.limit ?? 60) || 60,
+      offset: Number(q.offset ?? 0) || 0,
+    });
+    let apps = page.apps;
+    if (q.excludeMobile === "1" || q.excludeMobile === "true") {
+      const mobileKeys = new Set(MOBILE_CATALOG.map((e) => appKey(e.app_id)));
+      apps = apps.filter((a) => !mobileKeys.has(a.key));
+    }
+    return {
+      ok: true,
+      total: page.total,
+      totalAll: page.totalAll,
+      offset: page.offset,
+      limit: page.limit,
+      providers: page.providers,
+      apps: apps.map((a) => ({
+        appId: a.appId,
+        key: a.key,
+        name: a.name,
+        category: a.category,
+        icon: a.icon,
+        providers: a.providers,
+        chosenProvider: a.chosenProvider,
+        toolCount: a.toolCount,
+        toolsByProvider: a.toolsByProvider,
+        composioSlug: a.composioSlug,
+        nangoProvider: a.nangoProvider,
+        nangoAuthMode: a.nangoAuthMode,
+      })),
+    };
+  });
+
+  // Composio tools for one toolkit (names only — arguments are collected
+  // in chat or supplied by the caller).
+  app.get("/api/connect/composio/tools", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    if (!composioConfigured()) return reply.code(503).send({ error: "composio_not_configured" });
+    const q = req.query as { appId?: string; slug?: string };
+    const slug = String(q.slug ?? q.appId ?? "").trim();
+    if (!slug) return reply.code(400).send({ error: "slug required" });
+    const tools = await listComposioTools(slug);
+    return { ok: true, toolkit: slug, total: tools.length, tools };
+  });
+
+  // Composio connect link (managed auth config auto-created per toolkit).
+  app.post("/api/connect/composio/connect", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    if (!composioConfigured()) return reply.code(503).send({ error: "composio_not_configured" });
+    const lim = apiLimiter.check(`composio-connect:${user.userId}`);
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = (req.body ?? {}) as { toolkit?: string; slug?: string; name?: string; callbackUrl?: string };
+    const slug = String(body.toolkit ?? body.slug ?? "").trim();
+    if (!slug) return reply.code(400).send({ error: "toolkit required" });
+    try {
+      const link = await createComposioConnectLink(user.userId, slug, String(body.name ?? slug), body.callbackUrl ? String(body.callbackUrl) : undefined);
+      audit(user.userId, "composio", "", "composio.connect_link", slug);
+      return { ok: true, provider: "composio", toolkit: slug, redirectUrl: link.redirectUrl };
+    } catch (e) {
+      if (e instanceof ComposioConnectError) return reply.code(e.status).send({ error: e.message });
+      return reply.code(502).send({ error: "composio_unreachable" });
+    }
+  });
+
+  // The signed-in user's Composio connected accounts (used to show
+  // Connected ✓ on connector rows).
+  app.get("/api/connect/composio/connections", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    if (!composioConfigured()) return { ok: true, provider: "composio", connections: [] };
+    const list = await listComposioConnectedAccounts(user.userId);
+    return { ok: true, provider: "composio", connections: list };
+  });
+
+  // Nango connect session (integration auto-created when Nango offers a
+  // managed app for the provider).
+  app.post("/api/connect/nango/connect", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    if (!nangoConfigured()) return reply.code(503).send({ error: "nango_not_configured" });
+    const lim = apiLimiter.check(`nango-connect:${user.userId}`);
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = (req.body ?? {}) as { provider?: string; authMode?: string };
+    const provider = String(body.provider ?? "").trim();
+    if (!provider) return reply.code(400).send({ error: "provider required" });
+    try {
+      const session = await createNangoConnectSession(user.userId, provider, String(body.authMode ?? ""));
+      audit(user.userId, "nango", "", "nango.connect_session", provider);
+      return { ok: true, provider: "nango", integrationKey: session.integrationKey, connectUrl: session.connectUrl };
+    } catch (e) {
+      if (e instanceof NangoConnectError) return reply.code(e.status).send({ error: e.message });
+      return reply.code(502).send({ error: "nango_unreachable" });
+    }
+  });
+
+  app.get("/api/connect/nango/integrations", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    if (!nangoConfigured()) return { ok: true, provider: "nango", integrations: [] };
+    const integrations = await listNangoIntegrations();
+    return { ok: true, provider: "nango", integrations };
+  });
+
   // Nango proxy lane (server env secret; caller-scoped connection pair).
   // Non-GET methods stop for approval unless approved=true.
   app.post("/api/connect/nango/proxy", async (req, reply) => {
@@ -349,18 +474,23 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     if (q.phase) entries = entries.filter((e) => e.phase === Number(q.phase));
     const toolCounts = new Map<string, number>();
     for (const m of allManifests()) toolCounts.set(m.app_id, m.actions.length);
+    // Cloud provider coverage (Composio + Nango), deduped: the provider with
+    // the most tools per app becomes chosenProvider.
+    const cloud = await getCloudCatalog().catch(() => null);
     const covered = withProviderCoverage(entries, {
       composio: composioConfigured(),
       nango: nangoConfigured(),
       toolCounts,
+      cloud: cloud?.byKey,
     });
+    const cloudTotal = cloud?.apps.length ?? 0;
     return {
       ok: true,
-      summary: mobileCatalogSummary(),
+      summary: { ...mobileCatalogSummary(), cloudApps: cloudTotal },
       integrationProviders: [
         { id: "native", configured: true },
-        { id: "composio", configured: composioConfigured() },
-        { id: "nango", configured: nangoConfigured() },
+        { id: "composio", configured: composioConfigured(), apps: cloud?.apps.filter((a) => a.providers.includes("composio")).length ?? 0 },
+        { id: "nango", configured: nangoConfigured(), apps: cloud?.apps.filter((a) => a.providers.includes("nango")).length ?? 0 },
       ],
       entries: covered,
     };

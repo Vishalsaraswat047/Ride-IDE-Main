@@ -35,9 +35,16 @@ export interface MobileCatalogEntry {
   /** Integration providers that can serve this app (native broker,
    *  Composio, Nango). One row per app — providers overlap, UI dedupes. */
   providers?: string[];
-  /** Executable tool/action count available for this app (max across
-   *  providers we actually execute through). */
+  /** Provider with the most tools — the lane OpenSlash uses first. */
+  chosenProvider?: string;
+  /** Executable tool/action count of the chosen provider. */
   toolCount?: number;
+  /** Per-provider tool counts (native, composio, nango). */
+  toolsByProvider?: Record<string, number>;
+  /** Provider-native identifiers needed to connect/execute the chosen lane. */
+  providerRefs?: { composio?: string; nango?: string; nangoAuthMode?: string };
+  /** Provider logo URL when the app comes from a cloud provider. */
+  iconUrl?: string;
 }
 
 type Row = [name: string, pkg: string | null];
@@ -247,25 +254,64 @@ export const MOBILE_CATALOG: MobileCatalogEntry[] = [
 
 const IMPLEMENTED_DESKTOP_IDS = new Set(["gmail", "google_calendar", "google_drive", "telegram", "slack", "github", "discord", "notion", "microsoft-outlook", "todoist", "airtable", "spotify"]);
 
-/** Apps available through both Composio and Nango (in addition to the
- *  native broker). The catalog lists each app ONCE; providers[] records
- *  every lane that can serve it and toolCount is the executable maximum. */
-const COMPOSIO_NANGO_OVERLAP = new Set([
-  "gmail", "google-drive", "google-calendar", "slack", "github", "notion",
-  "discord", "telegram", "spotify", "microsoft-outlook", "todoist",
-  "airtable", "dropbox", "trello", "zoom", "linkedin",
-]);
+/** Provider lane with the most tools wins (tie: native, then composio, then nango). */
+export function pickChosenProvider(toolsByProvider: Record<string, number>, order: string[] = []): string {
+  const rank: Record<string, number> = { native: 3, composio: 2, nango: 1 };
+  const lanes = order.length > 0 ? order : Object.keys(toolsByProvider);
+  return [...lanes].sort((a, b) => {
+    const diff = (toolsByProvider[b] ?? 0) - (toolsByProvider[a] ?? 0);
+    if (diff !== 0) return diff;
+    return (rank[b] ?? 0) - (rank[a] ?? 0);
+  })[0] ?? "native";
+}
 
+/** Attach provider coverage from the merged cloud catalog: every app keeps
+ *  ONE row; providers[] lists every lane; the lane with the most tools is
+ *  chosen for connect/execute. */
 export function withProviderCoverage(
   entries: MobileCatalogEntry[],
-  opts: { composio: boolean; nango: boolean; toolCounts: Map<string, number> },
+  opts: {
+    composio: boolean;
+    nango: boolean;
+    toolCounts: Map<string, number>;
+    cloud?: Map<string, { providers: string[]; toolsByProvider: Record<string, number>; composioSlug?: string; nangoProvider?: string; nangoAuthMode?: string; icon?: string }>;
+  },
 ): MobileCatalogEntry[] {
+  const keyOf = (raw: string) => {
+    const k = raw.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const aliases: Record<string, string> = { googlemail: "gmail", googlesheet: "googlesheets", googledoc: "googledocs", microsoftoutlook: "outlook" };
+    return aliases[k] ?? k;
+  };
   return entries.map((e) => {
-    const providers = ["native"];
-    if (opts.composio && COMPOSIO_NANGO_OVERLAP.has(e.app_id)) providers.push("composio");
-    if (opts.nango && COMPOSIO_NANGO_OVERLAP.has(e.app_id)) providers.push("nango");
     const nativeCount = opts.toolCounts.get(e.app_id.replace(/-/g, "_")) ?? e.actions.length;
-    return { ...e, providers, toolCount: Math.max(nativeCount, e.actions.length) };
+    const toolsByProvider: Record<string, number> = { native: nativeCount };
+    const providers = ["native"];
+    const cloudApp = opts.cloud?.get(keyOf(e.app_id));
+    if (cloudApp) {
+      for (const p of cloudApp.providers) {
+        if (p === "composio" && !opts.composio) continue;
+        if (p === "nango" && !opts.nango) continue;
+        if (!providers.includes(p)) providers.push(p);
+        toolsByProvider[p] = cloudApp.toolsByProvider[p] ?? 0;
+      }
+    }
+    const chosenProvider = pickChosenProvider(toolsByProvider, providers);
+    const out: MobileCatalogEntry = {
+      ...e,
+      providers,
+      chosenProvider,
+      toolCount: toolsByProvider[chosenProvider] ?? 0,
+      toolsByProvider,
+    };
+    if (cloudApp) {
+      out.providerRefs = {
+        composio: cloudApp.composioSlug,
+        nango: cloudApp.nangoProvider,
+        nangoAuthMode: cloudApp.nangoAuthMode,
+      };
+      if (cloudApp.icon) out.iconUrl = cloudApp.icon;
+    }
+    return out;
   });
 }
 
