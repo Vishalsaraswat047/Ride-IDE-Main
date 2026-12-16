@@ -43,6 +43,8 @@ import {
   validAccessToken,
 } from "./service.js";
 import { getExecution, listExecutions, publicExecution } from "./executor.js";
+import { composioConfigured, executeComposioTool, ComposioError } from "./composio.js";
+import { nangoConfigured, executeNangoProxy, NangoError } from "./nango.js";
 import { getAdapter } from "./adapters.js";
 import { allManifests, catalogTargets } from "./manifests.js";
 import { plannedCatalogPage, plannedCategoryCounts } from "./plannedCatalog.js";
@@ -70,7 +72,7 @@ import { createSubscription,
   replayDeadLetter,
   startSubscriptionWorkers,
 } from "./subscriptions.js";
-import { MOBILE_CATALOG, mobileCapabilities, mobileCatalogSummary } from "./mobileCatalog.js";
+import { MOBILE_CATALOG, mobileCapabilities, mobileCatalogSummary, withProviderCoverage } from "./mobileCatalog.js";
 import { mirrorConnectionById, mirrorEvent } from "./supabaseMirror.js";
 
 const STATE_TTL_MS = 10 * 60 * 1000;
@@ -180,7 +182,100 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     ok: true,
     vaultReady: vaultReady(),
     providers: publicProviderCatalog().length,
+    composioConfigured: composioConfigured(),
+    nangoConfigured: nangoConfigured(),
   }));
+
+  app.get("/api/connect/composio/status", async () => ({
+    ok: true,
+    provider: "composio",
+    configured: composioConfigured(),
+  }));
+
+  app.get("/api/connect/nango/status", async () => ({
+    ok: true,
+    provider: "nango",
+    configured: nangoConfigured(),
+  }));
+
+  // Nango proxy lane (server env secret; caller-scoped connection pair).
+  // Non-GET methods stop for approval unless approved=true.
+  app.post("/api/connect/nango/proxy", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    if (!nangoConfigured()) return reply.code(503).send({ error: "nango_not_configured" });
+    const lim = apiLimiter.check(`nango-proxy:${user.userId}`);
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = (req.body ?? {}) as {
+      providerConfigKey?: string;
+      connectionId?: string;
+      endpoint?: string;
+      method?: string;
+      data?: unknown;
+      approved?: boolean;
+    };
+    const method = String(body.method ?? "GET").trim().toUpperCase();
+    if (method !== "GET" && body.approved !== true) {
+      audit(user.userId, "nango", "", "nango.approval_required", `${method} ${String(body.endpoint ?? "").slice(0, 120)}`);
+      return { ok: true, status: "approval_required", approvalRequired: true };
+    }
+    try {
+      const result = await executeNangoProxy({
+        providerConfigKey: String(body.providerConfigKey ?? ""),
+        connectionId: String(body.connectionId ?? ""),
+        endpoint: String(body.endpoint ?? ""),
+        method,
+        data: body.data,
+      });
+      audit(user.userId, "nango", "", "nango.proxied", `${method} ${String(body.endpoint ?? "").slice(0, 120)}`);
+      return { ok: true, status: "completed", result };
+    } catch (e) {
+      if (e instanceof NangoError) {
+        return reply.code(e.status).send({ error: e.message });
+      }
+      return reply.code(502).send({ error: "nango_unreachable" });
+    }
+  });
+
+  // Composio-backed execution lane (server env key; scoped to the signed-in
+  // user). Consequential slugs stop for approval unless approved=true.
+  app.post("/api/connect/composio/execute", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    if (!composioConfigured()) return reply.code(503).send({ error: "composio_not_configured" });
+    const lim = apiLimiter.check(`composio-execute:${user.userId}`);
+    if (!lim.allowed) return reply.code(429).send({ error: `Too many attempts, retry in ${lim.retryAfterSec}s` });
+    const body = (req.body ?? {}) as {
+      slug?: string;
+      toolSlug?: string;
+      arguments?: Record<string, unknown>;
+      args?: Record<string, unknown>;
+      text?: string;
+      approved?: boolean;
+    };
+    const slug = String(body.slug ?? body.toolSlug ?? "").trim();
+    if (!slug) return reply.code(400).send({ error: "slug required" });
+    const consequential = /(send|create|delete|update|publish|book|order|pay|post|write|trash|schedule|cancel)/i.test(slug);
+    if (consequential && body.approved !== true) {
+      audit(user.userId, "composio", "", "composio.approval_required", slug);
+      return { ok: true, status: "approval_required", approvalRequired: true, slug };
+    }
+    try {
+      const result = await executeComposioTool({
+        userId: user.userId,
+        slug,
+        args: body.arguments ?? body.args ?? {},
+        text: body.text,
+      });
+      audit(user.userId, "composio", "", "composio.executed", slug);
+      return { ok: true, status: "completed", slug, result };
+    } catch (e) {
+      if (e instanceof ComposioError) {
+        return reply.code(e.status).send({ error: e.message, slug });
+      }
+      return reply.code(502).send({ error: "composio_unreachable", slug });
+    }
+  });
 
   // ── Voice STT proxy (ElevenLabs; key lives only in server env) ───────────
   app.get("/api/voice/status", async () => ({
@@ -252,7 +347,23 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     let entries = MOBILE_CATALOG;
     if (q.category) entries = entries.filter((e) => e.category === `mobile_${q.category}`);
     if (q.phase) entries = entries.filter((e) => e.phase === Number(q.phase));
-    return { ok: true, summary: mobileCatalogSummary(), entries };
+    const toolCounts = new Map<string, number>();
+    for (const m of allManifests()) toolCounts.set(m.app_id, m.actions.length);
+    const covered = withProviderCoverage(entries, {
+      composio: composioConfigured(),
+      nango: nangoConfigured(),
+      toolCounts,
+    });
+    return {
+      ok: true,
+      summary: mobileCatalogSummary(),
+      integrationProviders: [
+        { id: "native", configured: true },
+        { id: "composio", configured: composioConfigured() },
+        { id: "nango", configured: nangoConfigured() },
+      ],
+      entries: covered,
+    };
   });
 
   // Client scans installed packages; server answers which are connectors

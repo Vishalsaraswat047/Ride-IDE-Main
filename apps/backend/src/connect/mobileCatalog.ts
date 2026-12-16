@@ -32,6 +32,12 @@ export interface MobileCatalogEntry {
     note: string;
   };
   actions: string[];
+  /** Integration providers that can serve this app (native broker,
+   *  Composio, Nango). One row per app — providers overlap, UI dedupes. */
+  providers?: string[];
+  /** Executable tool/action count available for this app (max across
+   *  providers we actually execute through). */
+  toolCount?: number;
 }
 
 type Row = [name: string, pkg: string | null];
@@ -240,6 +246,28 @@ export const MOBILE_CATALOG: MobileCatalogEntry[] = [
 ];
 
 const IMPLEMENTED_DESKTOP_IDS = new Set(["gmail", "google_calendar", "google_drive", "telegram", "slack", "github", "discord", "notion", "microsoft-outlook", "todoist", "airtable", "spotify"]);
+
+/** Apps available through both Composio and Nango (in addition to the
+ *  native broker). The catalog lists each app ONCE; providers[] records
+ *  every lane that can serve it and toolCount is the executable maximum. */
+const COMPOSIO_NANGO_OVERLAP = new Set([
+  "gmail", "google-drive", "google-calendar", "slack", "github", "notion",
+  "discord", "telegram", "spotify", "microsoft-outlook", "todoist",
+  "airtable", "dropbox", "trello", "zoom", "linkedin",
+]);
+
+export function withProviderCoverage(
+  entries: MobileCatalogEntry[],
+  opts: { composio: boolean; nango: boolean; toolCounts: Map<string, number> },
+): MobileCatalogEntry[] {
+  return entries.map((e) => {
+    const providers = ["native"];
+    if (opts.composio && COMPOSIO_NANGO_OVERLAP.has(e.app_id)) providers.push("composio");
+    if (opts.nango && COMPOSIO_NANGO_OVERLAP.has(e.app_id)) providers.push("nango");
+    const nativeCount = opts.toolCounts.get(e.app_id.replace(/-/g, "_")) ?? e.actions.length;
+    return { ...e, providers, toolCount: Math.max(nativeCount, e.actions.length) };
+  });
+}
 
 export function mobileCatalogSummary() {
   return {

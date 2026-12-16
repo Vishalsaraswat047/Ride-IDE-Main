@@ -50,6 +50,7 @@ import { listFlags, getFlag, setFlag, flagsForUser, isFlagEnabledForUser } from 
 import { registerSlashRoutes } from "./slash/slashRoutes.js";
 import { registerSlashRenderRoutes } from "./slash/slashRender.js";
 import { registerSlashRelay } from "./slash/slashRelay.js";
+import { registerRingRoutes } from "./ring/ringRoutes.js";
 import { registerBrowserRoutes } from "./browser.js";
 import { registerDuffelRoutes } from "./duffel.js";
 import { registerModelConfigRoutes } from "./modelConfig.js";
@@ -89,6 +90,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   // Phone-side creative renders (video / deck / document / workbook).
   await registerSlashRenderRoutes(app);
   await registerSlashRelay(app);
+  // OpenSlash Virtual Ring simulator (localhost hardware stand-in).
+  await registerRingRoutes(app);
   // Slash Mobile: remote browser lane (Stagehand) for multi-step web tasks.
   registerBrowserRoutes(app);
   registerDuffelRoutes(app);
