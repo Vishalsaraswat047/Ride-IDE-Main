@@ -126,6 +126,29 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get("/health", async () => ({ ok: true, service: "ride-backend", at: now() }));
 
+  // Root landing for humans opening the bare Render URL (was Fastify 404).
+  app.get("/", async (req, reply) => {
+    const accept = String(req.headers.accept ?? "");
+    if (accept.includes("text/html")) {
+      reply.type("text/html");
+      return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        + "<title>OpenSlash Backend</title></head><body style=\"font-family:system-ui,sans-serif;background:#F7F5F2;color:#20212B;margin:40px auto;max-width:640px;padding:0 20px\">"
+        + "<h1>OpenSlash Backend</h1><p>Service is running.</p><ul>"
+        + "<li><a href=\"/health\">/health</a></li>"
+        + "<li><a href=\"/api/voice/status\">/api/voice/status</a></li>"
+        + "<li><a href=\"/api/connect/health\">/api/connect/health</a></li>"
+        + "</ul></body></html>";
+    }
+    return {
+      ok: true,
+      service: "openslash-backend",
+      health: "/health",
+      voice_status: "/api/voice/status",
+      connect_health: "/api/connect/health",
+    };
+  });
+
   // ── Activity feed ingestion (desktop + mobile → Master Panel realtime) ──
   // Auth: backend JWT (req.user from the onRequest hook) OR a Supabase access
   // token (desktop/mobile cloud sign-in). Events land in activity_events;
