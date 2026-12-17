@@ -227,9 +227,22 @@ const LEASE = 240_000;
 /** Short spoken approvals / rejections (multilingual, Hinglish included). */
 function approvalIntent(text: string): boolean | null {
   const t = text.toLowerCase().replace(/['’]/g, "").replace(/[.!?,;:]+/g, " ").replace(/\s+/g, " ").trim();
-  if (!t || t.split(" ").length > 6) return null;
-  if (/^(yes|yeah|yep|yup|ok|okay|approve|approved|confirm|confirmed|allow|allowed|do it|go ahead|go for it|proceed|send it|buy it|book it|place order|place the order|yes please|yes approve|approve it|confirm it|haan|han|ha|haan ji|ji haan|ha ji|kar do|karo|kardo|theek hai|thik hai|bilkul|chalega|हाँ|हां|ठीक है|कर दो|जी हां|जी हाँ)$/.test(t)) return true;
-  if (/^(no|nope|nah|reject|reject it|deny|denied|cancel|cancel it|stop|abort|dont|do not|not now|no thanks|no thank you|nahi|nahin|na|mat karo|ruko|नहीं|ना|रद्द|रद्द करो|मत करो)$/.test(t)) return false;
+  if (!t) return null;
+  const words = t.split(" ").filter(Boolean);
+  if (!words.length || words.length > 6) return null;
+  const positive = new Set([
+    "yes","yeah","yep","yup","ok","okay","okey","approve","approved","confirm","confirmed",
+    "allow","allowed","do","it","go","ahead","for","proceed","send","buy","book","place","order",
+    "the","please","now","sure","definitely","haan","han","ha","ji","kar","karo","kardo","karna",
+    "kar","de","do","theek","thik","bilkul","chalega","aage","badh","bhej","bhejo","jaldi",
+    "हाँ","हां","ठीक","है","कर","दो","जी","हा","करो","भेज","भेजो",
+  ]);
+  const negative = new Set([
+    "no","nope","nah","reject","rejected","deny","denied","cancel","cancelled","stop","abort",
+    "dont","not","never","nahi","nahin","na","mat","ruko","रद्द","नहीं","ना","मत","रोको","बंद",
+  ]);
+  if (words.every((w) => positive.has(w))) return true;
+  if (words.every((w) => positive.has(w) || negative.has(w)) && words.some((w) => negative.has(w))) return false;
   return null;
 }
 
