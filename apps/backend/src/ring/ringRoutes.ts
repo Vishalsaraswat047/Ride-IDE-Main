@@ -1396,8 +1396,11 @@ app.get("/ring/assets/*", async (req, reply) => {
   return reply.type(type).header("Cache-Control", "public, max-age=3600").send(readFileSync(p));
 });
 
-app.get("/ring/config", async () => ({
+app.get("/ring/config", async (req) => ({
     model: modelId(),
+    // The cloud origin even when the simulator page is served through a proxy.
+    backendUrl: String(process.env.CONNECT_PUBLIC_URL ?? "").trim().replace(/\/$/, "")
+      || `${req.headers["x-forwarded-proto"] ?? req.protocol ?? "https"}://${req.headers.host ?? ""}`,
     // Local-simulator dev secret is injected only outside production so a
     // fresh clone works at localhost without manual setup. Production
     // must use a real Supabase session instead (see ring README note in

@@ -239,6 +239,8 @@ let useBrowserSpeech = false;
 
 // ── Cloud client (device session; keys never leave the backend) ───────────
 let cfg = null;
+let cloudBase = "";
+function cloud(path) { return cloudBase + path; }
 let dev = null;
 try { dev = JSON.parse(localStorage.getItem("ring.device.v1") || "null"); } catch { dev = null; }
 let threadId = localStorage.getItem("ring.threadId") || "";
@@ -250,7 +252,7 @@ function authHeaders(extra) {
   return h;
 }
 async function api(path, body, extraHeaders) {
-  const res = await fetch(path, {
+  const res = await fetch(cloud(path), {
     method: body === undefined ? "GET" : "POST",
     headers: authHeaders({ "Content-Type": "application/json", ...(extraHeaders || {}) }),
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -265,7 +267,7 @@ async function api(path, body, extraHeaders) {
 async function registerDevice() {
   const secret = devSecret || cfg?.devSecret || "";
   if (!secret) { $("pairPanel").open = true; $("pairCode").focus(); return null; }
-  const res = await fetch("/api/ring/devices/register", {
+  const res = await fetch(cloud("/api/ring/devices/register"), {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-ring-dev-secret": secret },
     body: JSON.stringify({ name: "OpenSlash Ring (virtual)", deviceId: dev?.deviceId || undefined }),
@@ -631,7 +633,7 @@ let helloTimer = null;
 async function deviceStillValid() {
   if (!dev) return false;
   try {
-    const res = await fetch("/api/ring/status", { headers: authHeaders() });
+    const res = await fetch(cloud("/api/ring/status"), { headers: authHeaders() });
     if (res.status === 401 || res.status === 403) return false;
     return true;
   } catch {
@@ -660,8 +662,18 @@ function connectWs() {
   if (!dev || !power) return;
   superseded = false;
   disconnectWs();
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const url = `${proto}://${location.host}/slash/link?deviceId=${encodeURIComponent(dev.deviceId)}&linkToken=${encodeURIComponent(dev.linkToken)}`;
+  // Connect the relay on the cloud origin, not a proxy page host that may not
+  // forward WebSocket upgrades (which left paired rings stuck reconnecting).
+  let proto = location.protocol === "https:" ? "wss" : "ws";
+  let host = location.host;
+  if (cloudBase) {
+    try {
+      const u = new URL(cloudBase);
+      proto = u.protocol === "https:" ? "wss" : "ws";
+      host = u.host;
+    } catch {}
+  }
+  const url = `${proto}://${host}/slash/link?deviceId=${encodeURIComponent(dev.deviceId)}&linkToken=${encodeURIComponent(dev.linkToken)}`;
   const socket = ws = new WebSocket(url);
   clearTimeout(helloTimer);
   helloTimer = setTimeout(async () => {
@@ -882,7 +894,7 @@ $("pairForm").addEventListener("submit", async (event) => {
   $("pairMessage").textContent = "Pairing…";
   try {
     // Never send the previous account's headers or log the new link token.
-    const response = await fetch("/api/ring/pair/claim", {
+    const response = await fetch(cloud("/api/ring/pair/claim"), {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code: field.value.trim(), name: "OpenSlash Ring (virtual)" }),
     });
@@ -934,7 +946,8 @@ if (pairInput) {
 renderPairBoxes();
 
 (async () => {
-  try { cfg = await (await fetch("/ring/config")).json(); } catch { cfg = {}; }
+  try { cfg = await (await fetch(cloud("/ring/config"))).json(); } catch { cfg = {}; }
+  if (cfg && cfg.backendUrl) cloudBase = String(cfg.backendUrl).replace(/\/$/, "");
   logLine(`model=${cfg.model || "?"} openrouter=${cfg.openrouterConfigured} elevenlabs=${cfg.elevenlabsConfigured} supabase=${cfg.supabaseConfigured}`);
   const cloudPill = $("cloudPill");
   if (cloudPill) {
