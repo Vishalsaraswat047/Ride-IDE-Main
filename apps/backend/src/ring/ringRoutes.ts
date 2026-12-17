@@ -94,11 +94,12 @@ function openRouterKey(): string {
 function modelCandidates(): string[] {
   const list = [
     modelId(),
+    "google/gemini-2.5-flash-lite",
+    "openai/gpt-4o-mini",
+    "google/gemini-2.5-flash",
     "google/gemma-4-26b-a4b-it:free",
     "nvidia/nemotron-3.5-super-vl:free",
-    "google/gemma-4-31b-it:free",
-    "z-ai/glm-5.3:free",
-    "nvidia/nemotron-3.5-lightning:free",
+    "~recursive/flint-latest:free",
   ].map((m) => m.trim()).filter(Boolean);
   return [...new Set(list)];
 }
@@ -111,32 +112,37 @@ async function openRouterComplete(
   if (!key) throw new Error("openrouter_not_configured");
   let lastError = "openrouter_failed";
   for (const model of modelCandidates()) {
-    const body: Record<string, unknown> = {
-      model,
-      messages,
-      max_tokens: opts.maxTokens ?? 900,
-      temperature: opts.temperature ?? 0.2,
-    };
-    if (opts.json) body.response_format = { type: "json_object" };
-    try {
-      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 16_000),
-      });
-      if (!res.ok) {
-        lastError = `openrouter_http_${res.status}`;
-        continue;
-      }
-      const data = (await res.json().catch(() => ({}))) as {
-        choices?: Array<{ message?: { content?: string } }>;
+    // Reasoning/free models can spend a JSON-mode turn on hidden reasoning and
+    // return empty content; retry once without JSON mode and a larger budget.
+    for (const jsonMode of opts.json ? [true, false] : [false]) {
+      const body: Record<string, unknown> = {
+        model,
+        messages,
+        max_tokens: (opts.maxTokens ?? 900) + (jsonMode ? 0 : 800),
+        temperature: opts.temperature ?? 0.2,
       };
-      const content = String(data.choices?.[0]?.message?.content ?? "").trim();
-      if (content) return content;
-      lastError = "openrouter_empty";
-    } catch (error) {
-      lastError = String((error as Error)?.message ?? "openrouter_error");
+      if (jsonMode) body.response_format = { type: "json_object" };
+      try {
+        const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(opts.timeoutMs ?? 16_000),
+        });
+        if (!res.ok) {
+          lastError = `openrouter_http_${res.status}`;
+          break;
+        }
+        const data = (await res.json().catch(() => ({}))) as {
+          choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+        };
+        const content = String(data.choices?.[0]?.message?.content ?? "").trim();
+        if (content) return content;
+        lastError = "openrouter_empty";
+      } catch (error) {
+        lastError = String((error as Error)?.message ?? "openrouter_error");
+        break;
+      }
     }
   }
   throw new Error(lastError);
@@ -617,6 +623,7 @@ async function brainTurn(
     'or {"reply":"I will schedule it and message you","tools":[{"appId":"google_calendar","actionId":"create_event","args":{...}},{"appId":"whatsapp","actionId":"send_message","args":{...}}]}',
     "For gmail.send_message use {to: email address, subject: text, body: plain text}. Never generate MIME or raw data.",
     "For google_calendar.create_event use {summary, start:{dateTime}, end:{dateTime}} with the user's local UTC offset from the user context below (for example 2026-12-18T10:00:00+05:30). Never ask the user for their time zone - it is already known.",
+    "Attendees are optional for calendar events. If the user names a person but gives no email address, create the calendar event without attendees — never block the request by asking for an email address. Default a meeting to one hour when no end time is given.",
     "Never ask the user for their time zone. If a place genuinely matters and is unknown, ask for the country or city only.",
     "Answer general questions (prices, scores, news, meanings, facts, calculations, advice) yourself with your intelligence. For anything that changes over time or must be current, rely on the LIVE WEB RESULTS below and state the figure and source; if the results are missing or unclear, say plainly that you could not verify it instead of guessing.",
     "Do the whole request with the connected apps: include every needed step in order, starting with a read step when a later step depends on its result.",
