@@ -3,75 +3,112 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenSlash Ring — Virtual Hardware Simulator</title>
+<meta name="theme-color" content="#f1f2f4">
+<title>OpenSlash Ring</title>
 <link rel="stylesheet" href="/ring/style.css">
+<script type="importmap">{"imports":{"three":"/ring/assets/three/three.module.js","three/addons/":"/ring/assets/three/addons/"}}</script>
 </head>
 <body data-state="disconnected">
 <header class="topbar">
-  <div class="brand"><span class="logo">O/</span><span>OpenSlash <b>Ring</b></span><span class="sim-tag">virtual hardware</span></div>
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">O<i>/</i></span>
+    <span class="brand-name">OpenSlash <span>Ring</span></span>
+  </div>
   <div class="pills">
-    <span class="pill" id="connPill">● disconnected</span>
-    <span class="pill" id="batteryPill">▰▰▰▰▱ 87%</span>
-    <button class="pill btnlike" id="devToggle" title="Developer simulator panel">⌁ dev</button>
+    <span class="pill" id="cloudPill" hidden></span>
+    <span class="pill pill-conn" id="connPill"><span id="connText">Connecting</span></span>
+    <span class="pill pill-battery" id="batteryPill">87%</span>
+    <button class="pill" id="devToggle" type="button" title="Simulator controls">Dev</button>
   </div>
 </header>
 
-<main class="stage">
-  <div class="ring-wrap">
-    <button id="ring" class="ring" aria-label="OpenSlash Ring — tap to talk, hold for continuous listening">
-      <span class="ring-inner">
-        <span class="ring-core">
-          <span class="ring-mark">O/</span>
-          <span class="ring-wave" id="wave"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+<main class="shell">
+  <section class="stage-card" aria-label="Virtual ring">
+    <div class="ring-wrap">
+      <button id="ring" class="ring" type="button" aria-label="OpenSlash Ring — tap to start the mic, tap again to stop and send">
+        <span class="ring-halo" aria-hidden="true"></span>
+        <span class="ring-inner">
+          <span class="ring-core">
+            <span class="ring-mark">O/</span>
+            <span class="ring-wave" id="wave"></span>
+          </span>
         </span>
-      </span>
-    </button>
-  </div>
-
-  <div class="state-line"><span id="stateDot"></span><span id="stateLabel">Disconnected — tap Register in dev panel, or power on</span></div>
-  <div class="transcript" id="transcript"></div>
-  <div class="reply" id="replyText"></div>
-
-  <section class="task-card" id="taskCard" hidden>
-    <div class="task-title" id="taskTitle"></div>
-    <div class="task-row"><span class="task-status" id="taskStatus"></span><span class="task-id" id="taskId"></span></div>
-    <div class="approval" id="approvalCard" hidden>
-      <div class="approval-title">Approval required</div>
-      <div class="approval-summary" id="approvalSummary"></div>
-      <div class="approval-btns">
-        <button id="approveBtn" class="primary">Approve</button>
-        <button id="denyBtn" class="danger">Deny</button>
-      </div>
+        <canvas id="ringCanvas" aria-hidden="true"></canvas>
+      </button>
     </div>
+
+    <div class="state-line"><span id="stateDot" aria-hidden="true"></span><span id="stateLabel" role="status">Connecting…</span></div>
+    <div class="transcript" id="transcript"></div>
+    <div class="reply" id="replyText"></div>
+    <div class="sources" id="sources" hidden></div>
+
+    <section class="task-card" id="taskCard" hidden>
+      <div class="task-title" id="taskTitle"></div>
+      <div class="task-row"><span class="task-status" id="taskStatus"></span><span class="task-id" id="taskId"></span></div>
+      <div class="approval" id="approvalCard" hidden>
+        <div class="approval-title">Approval required</div>
+        <div class="approval-summary" id="approvalSummary"></div>
+        <div class="approval-btns">
+          <button id="approveBtn" class="primary" type="button">Approve</button>
+          <button id="denyBtn" class="danger" type="button">Deny</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="controls">
+      <button id="cancelBtn" class="ctl" type="button" hidden>Cancel</button>
+      <button id="muteBtn" class="ctl" type="button">Mute mic</button>
+      <form id="textForm" class="text-form">
+        <input id="textInput" aria-label="Command" placeholder="Or type a command" autocomplete="off">
+        <button type="submit" class="ctl ctl-solid">Send</button>
+      </form>
+    </div>
+    <p class="hint">Tap the ring to speak, tap again to send. Purchases and messages wait for your approval.</p>
   </section>
 
-  <div class="controls">
-    <button id="cancelBtn" class="ctl" hidden>✕ Cancel</button>
-    <button id="muteBtn" class="ctl">Mute mic</button>
-    <form id="textForm" class="text-form">
-      <input id="textInput" placeholder="…or type a command (same cloud Brain)" autocomplete="off">
-      <button type="submit" class="ctl">Send</button>
-    </form>
-  </div>
-  <p class="hint">Tap ring = talk · Hold ring = continuous · Double-tap = mute · Esc = cancel</p>
+  <aside class="side">
+    <details id="pairPanel" class="card pair-card">
+      <summary>Pair with OpenSlash</summary>
+      <ol class="steps">
+        <li>Open <b>OpenSlash</b> on your phone and sign in.</li>
+        <li>Open the ring card and tap <b>Pair virtual ring</b>.</li>
+        <li>Type the six-digit code here to connect this screen.</li>
+      </ol>
+      <form id="pairForm">
+        <label for="pairCode">Six-digit pairing code</label>
+        <input id="pairCode" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="pairMessage" placeholder="000000">
+        <button class="ctl ctl-solid" id="pairSubmit" type="submit">Pair ring</button>
+        <span id="pairMessage" role="status">Codes expire after five minutes.</span>
+      </form>
+    </details>
+
+    <section class="card tips-card" aria-label="How the ring works">
+      <h2>Good to know</h2>
+      <ul>
+        <li><b>One tap.</b> Tap the ring to start talking; tap again to stop and send.</li>
+        <li><b>You stay in control.</b> Payments, bookings and messages wait for your approval.</li>
+        <li><b>Nothing to install.</b> Keep this tab open and the ring reconnects on its own.</li>
+      </ul>
+    </section>
+  </aside>
 </main>
 
 <aside id="devPanel" hidden>
-  <div class="dev-head"><b>Simulator controls</b><span class="dev-sub">virtual hardware · debug only</span></div>
+  <div class="dev-head"><b>Simulator controls</b><span class="dev-sub">debug only</span></div>
   <div class="dev-grid">
-    <button id="devPower">Power off</button>
-    <button id="devRegister">Register device</button>
-    <button id="devReconnect">Reconnect</button>
-    <button id="devNotify">Simulate notification</button>
-    <button id="devTap">Single tap</button>
-    <button id="devLong">Long press</button>
-    <button id="devDouble">Double tap</button>
-    <button id="devCancel">Cancel</button>
-    <button id="devMute">Mute / unmute</button>
-    <button id="devHaptic">Test haptics</button>
-    <button id="devLowBatt">Low battery</button>
-    <button id="devCharge">Charging: off</button>
-    <button id="devHealth">Cloud health</button>
+    <button id="devPower" type="button">Power off</button>
+    <button id="devRegister" type="button">Register device</button>
+    <button id="devReconnect" type="button">Reconnect</button>
+    <button id="devNotify" type="button">Simulate notification</button>
+    <button id="devTap" type="button">Single tap</button>
+    <button id="devLong" type="button">Long press</button>
+    <button id="devDouble" type="button">Double tap</button>
+    <button id="devCancel" type="button">Cancel</button>
+    <button id="devMute" type="button">Mute / unmute</button>
+    <button id="devHaptic" type="button">Test haptics</button>
+    <button id="devLowBatt" type="button">Low battery</button>
+    <button id="devCharge" type="button">Charging: off</button>
+    <button id="devHealth" type="button">Cloud health</button>
   </div>
   <label class="dev-row">Battery <input type="range" id="devBattery" min="0" max="100" value="87"> <span id="devBatteryVal">87%</span></label>
   <label class="dev-row">Device id <input id="devIdField" readonly></label>
@@ -82,6 +119,7 @@
 </aside>
 
 <div class="toast" id="toast" hidden></div>
+<script type="module" src="/ring/ring3d.js"></script>
 <script src="/ring/app.js"></script>
 </body>
 </html>

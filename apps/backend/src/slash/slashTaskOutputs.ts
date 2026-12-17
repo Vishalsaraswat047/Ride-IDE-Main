@@ -27,6 +27,7 @@ import {
   type TaskOutputEnvelope,
   type TaskOutputSchema,
 } from "@ride/contracts";
+import { randomUUID } from "node:crypto";
 import { db, genId, now, type Row } from "../db.js";
 
 const TASK_CARD_STATUSES: readonly string[] = [
@@ -54,6 +55,7 @@ const TASK_LIFECYCLE_STATES: readonly string[] = [
 ];
 
 const APPROVAL_DECISIONS = ["pending", "allowed", "denied", "blocked"] as const;
+export const APPROVAL_TTL = 15 * 60_000;
 export type ApprovalDecision = (typeof APPROVAL_DECISIONS)[number];
 
 export interface StoredApproval {
@@ -215,7 +217,7 @@ export function listTaskOutputs(userId: string, limit = 50): TaskOutputEnvelope[
 /** The pending or resolved approval of a task. */
 export function readApproval(userId: string, taskId: string): StoredApproval | undefined {
   const row = db
-    .prepare("SELECT * FROM slash_task_approvals WHERE task_id = ? AND user_id = ? ORDER BY requested_at DESC LIMIT 1")
+    .prepare("SELECT * FROM slash_task_approvals WHERE task_id = ? AND user_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1")
     .get(taskId, userId) as Row | undefined;
   return row ? rowToApproval(row) : undefined;
 }
@@ -247,7 +249,7 @@ export function requestApproval(
   taskId: string,
   fingerprint: ApprovalFingerprint,
 ): StoredApproval {
-  const id = genId("apr");
+  const id = "apr-" + randomUUID();
   const stamp = now();
   db.prepare(
     `INSERT INTO slash_task_approvals
@@ -301,6 +303,12 @@ export function decideApproval(
   const schema = envelope ? schemaForTask(envelope.schemaId, envelope.title, envelope.targetApp) : undefined;
 
   const previous = stored ? storedFingerprint(stored) : undefined;
+  if (stored && (stored.decision !== "pending" || stored.stale || now() - stored.requestedAt >= APPROVAL_TTL)) {
+    return {
+      granted: false, decision: "blocked", stale: true, providerCalls: 0, approval: stored,
+      reason: "This approval expired or was already decided. Please request a new review.",
+    };
+  }
   const next: ApprovalFingerprint = {
     action: input.actionId,
     target: reviewed(input.target, previous?.target ?? stored?.target ?? "") ?? "",
@@ -314,6 +322,15 @@ export function decideApproval(
 
   const provider = input.provider || envelope?.targetApp || "the provider";
   const environment = input.environment ?? "live";
+
+  if (!stored) {
+    const approval = recordDecision(userId, taskId, next, "blocked", 0);
+    return { granted: false, decision: "blocked", stale: true, providerCalls: 0, approval, reason: "No pending approval." };
+  }
+  if (!input.allow) {
+    const approval = recordDecision(userId, taskId, previous!, "denied", 0, stored);
+    return { granted: false, decision: "denied", stale: false, providerCalls: 0, approval, reason: "Denied." };
+  }
 
   const blockedReason = livePaymentBlockReason(schema, input.actionId, environment);
   if (blockedReason) {
@@ -340,18 +357,6 @@ export function decideApproval(
       stale: approval.stale,
       providerCalls: 0,
       reason: error instanceof Error ? error.message : "Live payment blocked.",
-      approval,
-    };
-  }
-
-  if (!input.allow) {
-    const approval = recordDecision(userId, taskId, next, "denied", 0, stored);
-    return {
-      granted: false,
-      decision: "denied",
-      stale: approval.stale,
-      providerCalls: 0,
-      reason: "Denied. The task stays open so an alternative can be picked.",
       approval,
     };
   }

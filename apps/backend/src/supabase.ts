@@ -97,7 +97,9 @@ export async function supabaseUserIdByEmail(email: string): Promise<string | nul
     signal: AbortSignal.timeout(20_000),
   });
   if (!res.ok) throw new SupabaseError(res.status, `Supabase ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  const users = (await res.json()) as Array<{ id?: string; email?: string }>;
+  type Identity = { id?: string; email?: string };
+  const data = (await res.json()) as Identity[] | { users?: Identity[] };
+  const users = Array.isArray(data) ? data : data.users;
   for (const u of users ?? []) {
     if (u?.email && String(u.email).toLowerCase() === clean) return String(u.id);
   }

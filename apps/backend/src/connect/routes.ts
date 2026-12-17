@@ -52,6 +52,8 @@ import {
   createNangoConnectSession,
   getCloudCatalog,
   listComposioConnectedAccounts,
+  listNangoAccounts,
+  disconnectHostedAccount,
   listComposioTools,
   listNangoIntegrations,
   NangoConnectError,
@@ -89,12 +91,30 @@ import { mirrorConnectionById, mirrorEvent } from "./supabaseMirror.js";
 
 const STATE_TTL_MS = 10 * 60 * 1000;
 
+// A bool from the caller is not proof that this exact operation was reviewed.
+// Persist only digests. DELETE ... RETURNING consumes a challenge atomically.
+function requestReview(userId: string, lane: string, operation: unknown, approvalToken: unknown) {
+  db.exec("CREATE TABLE IF NOT EXISTS connect_reviews (id TEXT PRIMARY KEY, owner TEXT NOT NULL, digest TEXT NOT NULL, expires_at INTEGER NOT NULL)");
+  const digest = sha256Hex(JSON.stringify([lane, operation]));
+  const time = Date.now();
+  db.prepare("DELETE FROM connect_reviews WHERE expires_at <= ?").run(time);
+  if (typeof approvalToken === "string" && approvalToken &&
+    db.prepare("DELETE FROM connect_reviews WHERE id = ? AND owner = ? AND digest = ? AND expires_at > ? RETURNING id")
+      .get(sha256Hex(approvalToken), userId, digest, time)) return null;
+  const token = randomToken(32);
+  const expiresAt = time + 5 * 60_000;
+  db.prepare("INSERT INTO connect_reviews (id, owner, digest, expires_at) VALUES (?, ?, ?, ?)")
+    .run(sha256Hex(token), userId, digest, expiresAt);
+  return { ok: true, status: "approval_required", approvalRequired: true, approvalToken: token, expiresAt };
+}
+
 interface ConnectUser {
   userId: string;
   email: string;
+  supabaseId?: string;
 }
 
-async function resolveUser(req: FastifyRequest): Promise<ConnectUser | null> {
+export async function resolveUser(req: FastifyRequest): Promise<ConnectUser | null> {
   const hookUser = (req as unknown as { user?: { id: string; email?: string } }).user;
   if (hookUser?.id) return { userId: hookUser.id, email: hookUser.email ?? "" };
   const auth = req.headers.authorization ?? "";
@@ -109,7 +129,7 @@ async function resolveUser(req: FastifyRequest): Promise<ConnectUser | null> {
   const supa = await supabaseUserFromAccessToken(token).catch(() => null);
   if (supa) {
     const local = db.prepare("SELECT id FROM users WHERE email = ?").get(supa.email) as Row | undefined;
-    return { userId: local ? String(local.id) : `supa:${supa.id}`, email: supa.email };
+    return { userId: local ? String(local.id) : `supa:${supa.id}`, email: supa.email, supabaseId: supa.id };
   }
   return null;
 }
@@ -219,14 +239,12 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     const page = await searchCloudApps({
       q: q.q,
       provider: q.provider,
+      excludeKeys: q.excludeMobile === "1" || q.excludeMobile === "true"
+        ? new Set(MOBILE_CATALOG.map(e => appKey(e.app_id))) : undefined,
       limit: Number(q.limit ?? 60) || 60,
       offset: Number(q.offset ?? 0) || 0,
     });
-    let apps = page.apps;
-    if (q.excludeMobile === "1" || q.excludeMobile === "true") {
-      const mobileKeys = new Set(MOBILE_CATALOG.map((e) => appKey(e.app_id)));
-      apps = apps.filter((a) => !mobileKeys.has(a.key));
-    }
+    const apps = page.apps;
     return {
       ok: true,
       total: page.total,
@@ -275,7 +293,7 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     const slug = String(body.toolkit ?? body.slug ?? "").trim();
     if (!slug) return reply.code(400).send({ error: "toolkit required" });
     try {
-      const link = await createComposioConnectLink(user.userId, slug, String(body.name ?? slug), body.callbackUrl ? String(body.callbackUrl) : undefined);
+      const link = await createComposioConnectLink(user.userId, slug, String(body.name ?? slug));
       audit(user.userId, "composio", "", "composio.connect_link", slug);
       return { ok: true, provider: "composio", toolkit: slug, redirectUrl: link.redirectUrl };
     } catch (e) {
@@ -290,8 +308,31 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     const user = await resolveUser(req);
     if (!user) return reply.code(401).send({ error: "Not authenticated" });
     if (!composioConfigured()) return { ok: true, provider: "composio", connections: [] };
-    const list = await listComposioConnectedAccounts(user.userId);
-    return { ok: true, provider: "composio", connections: list };
+    try {
+      return { ok: true, provider: "composio", connections: await listComposioConnectedAccounts(user.userId) };
+    } catch { return reply.code(502).send({ error: "Could not refresh connections" }); }
+  });
+
+  app.get("/api/connect/nango/connections", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    try {
+      return { ok: true, provider: "nango", connections: await listNangoAccounts(user.userId) };
+    } catch { return reply.code(502).send({ error: "Could not refresh connections" }); }
+  });
+
+  app.delete("/api/connect/hosted/:lane/:id", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const { lane, id } = req.params as { lane: string; id: string };
+    const { integration } = req.query as { integration?: string };
+    try {
+      if (!await disconnectHostedAccount(user.userId, lane, id, integration)) {
+        return reply.code(404).send({ error: "Connection not found" });
+      }
+      audit(user.userId, lane, id, "hosted.disconnected", "");
+      return { ok: true };
+    } catch { return reply.code(502).send({ error: "Could not disconnect account" }); }
   });
 
   // Nango connect session (integration auto-created when Nango offers a
@@ -324,7 +365,7 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
   });
 
   // Nango proxy lane (server env secret; caller-scoped connection pair).
-  // Non-GET methods stop for approval unless approved=true.
+  // A connection ID alone is not authorization to use another user's account.
   app.post("/api/connect/nango/proxy", async (req, reply) => {
     const user = await resolveUser(req);
     if (!user) return reply.code(401).send({ error: "Not authenticated" });
@@ -337,22 +378,30 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
       endpoint?: string;
       method?: string;
       data?: unknown;
-      approved?: boolean;
+      approvalToken?: string;
     };
     const method = String(body.method ?? "GET").trim().toUpperCase();
-    if (method !== "GET" && body.approved !== true) {
-      audit(user.userId, "nango", "", "nango.approval_required", `${method} ${String(body.endpoint ?? "").slice(0, 120)}`);
-      return { ok: true, status: "approval_required", approvalRequired: true };
-    }
     try {
-      const result = await executeNangoProxy({
+      const accounts = await listNangoAccounts(user.userId);
+      if (!accounts.some(c => c.id === body.connectionId && c.integration === body.providerConfigKey && c.status === "ACTIVE")) {
+        return reply.code(403).send({ error: "Connect this account before continuing" });
+      }
+      const operation = {
         providerConfigKey: String(body.providerConfigKey ?? ""),
         connectionId: String(body.connectionId ?? ""),
         endpoint: String(body.endpoint ?? ""),
         method,
         data: body.data,
-      });
-      audit(user.userId, "nango", "", "nango.proxied", `${method} ${String(body.endpoint ?? "").slice(0, 120)}`);
+      };
+      if (method !== "GET") {
+        const review = requestReview(user.userId, "nango", operation, body.approvalToken);
+        if (review) {
+          audit(user.userId, "nango", "", "nango.approval_required", method);
+          return review;
+        }
+      }
+      const result = await executeNangoProxy(operation);
+      audit(user.userId, "nango", "", "nango.proxied", method);
       return { ok: true, status: "completed", result };
     } catch (e) {
       if (e instanceof NangoError) {
@@ -363,7 +412,7 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
   });
 
   // Composio-backed execution lane (server env key; scoped to the signed-in
-  // user). Consequential slugs stop for approval unless approved=true.
+  // user). Require review by default; do not infer safety from an unknown verb.
   app.post("/api/connect/composio/execute", async (req, reply) => {
     const user = await resolveUser(req);
     if (!user) return reply.code(401).send({ error: "Not authenticated" });
@@ -376,14 +425,18 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
       arguments?: Record<string, unknown>;
       args?: Record<string, unknown>;
       text?: string;
-      approved?: boolean;
+      approvalToken?: string;
     };
     const slug = String(body.slug ?? body.toolSlug ?? "").trim();
     if (!slug) return reply.code(400).send({ error: "slug required" });
-    const consequential = /(send|create|delete|update|publish|book|order|pay|post|write|trash|schedule|cancel)/i.test(slug);
-    if (consequential && body.approved !== true) {
-      audit(user.userId, "composio", "", "composio.approval_required", slug);
-      return { ok: true, status: "approval_required", approvalRequired: true, slug };
+    const readOnly = /^[A-Z0-9]+_(GET|LIST|SEARCH|FETCH|FIND|READ)_[A-Z0-9_]+$/i.test(slug)
+      && !/(send|create|delete|update|publish|book|order|pay|post|write|trash|schedule|cancel|execute|proxy)/i.test(slug);
+    if (!readOnly || body.text) {
+      const review = requestReview(user.userId, "composio", [slug, body.arguments ?? body.args ?? {}, body.text], body.approvalToken);
+      if (review) {
+        audit(user.userId, "composio", "", "composio.approval_required", slug);
+        return { ...review, slug };
+      }
     }
     try {
       const result = await executeComposioTool({
@@ -519,7 +572,19 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
       mode: String(c.mode),
       accountLabel: String(c.account_label ?? ""),
     }));
-    return { ok: true, userId: user.userId, supabaseId: user.userId.startsWith("supa:") ? user.userId.slice(5) : null, email: user.email, connections };
+    return { ok: true, userId: user.userId, supabaseId: user.supabaseId ?? null, email: user.email, connections };
+  });
+
+  // Existing billing and usage records, with the same dual-auth mapping as Connect.
+  app.get("/api/connect/billing", async (req, reply) => {
+    const user = await resolveUser(req);
+    if (!user) return reply.code(401).send({ error: "Not authenticated" });
+    const sub = db.prepare("SELECT plan, status, current_period_end AS periodEnd FROM subscriptions WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1")
+      .get(user.userId) as Row | undefined;
+    const orders = db.prepare("SELECT id, amount_paise AS amountPaise, status, created_at AS createdAt FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 20").all(user.userId);
+    const { usageSummary } = await import("../usage.js");
+    const usage = sub ? usageSummary(user.userId) : null;
+    return { ok: true, subscription: sub ?? null, prompts: usage?.checks.ai_prompts ?? null, orders };
   });
 
   // ── OAuth start ──────────────────────────────────────────────────────────
@@ -1084,20 +1149,28 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
       connection_id?: string; connectionId?: string;
       input?: Record<string, unknown>; params?: Record<string, unknown>;
       idempotency_key?: string; idempotencyKey?: string;
-      approved?: boolean;
+      approvalToken?: string;
     };
     const appId = String(body.app_id ?? body.appId ?? body.provider ?? "");
     const actionId = String(body.action_id ?? body.actionId ?? "");
     if (!appId || !actionId) return reply.code(400).send({ errorKind: "VALIDATION_ERROR", error: "Provide app_id and action_id" });
-    const result = await getAdapter(appId).executeAction({
+    const operation = {
       userId: user.userId,
       appId,
       actionId,
       connectionId: body.connection_id ?? body.connectionId,
       input: body.input ?? body.params ?? {},
       idempotencyKey: body.idempotency_key ?? body.idempotencyKey,
-      approved: body.approved === true,
-    });
+    };
+    if (body.approvalToken) {
+      const review = requestReview(user.userId, "native", operation, body.approvalToken);
+      if (review) return reply.code(409).send({ error: "Review expired or details changed. Request a new review." });
+    }
+    const result = await getAdapter(appId).executeAction({ ...operation, approved: Boolean(body.approvalToken) });
+    if (result.status === "approval_required") {
+      const challenge = requestReview(user.userId, "native", operation, null);
+      return { ...result, approvalToken: challenge?.approvalToken, expiresAt: challenge?.expiresAt };
+    }
     return result;
   });
 

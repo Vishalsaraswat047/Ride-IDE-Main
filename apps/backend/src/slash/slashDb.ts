@@ -136,7 +136,7 @@ void (() => {
   -- Shared model preferences (reasoning/coding model per account, synced across devices).
   CREATE TABLE IF NOT EXISTS slash_model_prefs (
     user_id TEXT PRIMARY KEY,
-    reasoning_model TEXT NOT NULL DEFAULT 'mistralai/mistral-large-4-1t-a52b',
+    reasoning_model TEXT NOT NULL DEFAULT 'nvidia/nemotron-3-ultra-550b-a55b:free',
     coding_model TEXT NOT NULL DEFAULT 'minimaxai/minimax-m3.1-flash',
     vision_model TEXT NOT NULL DEFAULT 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
     updated_at INTEGER NOT NULL,

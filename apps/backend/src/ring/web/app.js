@@ -48,9 +48,15 @@ class VirtualAdapter {
     this.charging = false;
   }
   async startMic() {
-    this.stream = await navigator.mediaDevices.getUserMedia({
+    const request = this.request = {};
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
+    if (request !== this.request) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    this.stream = stream;
     const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", ""].find(
       (m) => !m || (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(m)),
     );
@@ -85,6 +91,7 @@ class VirtualAdapter {
     return new Blob(this.chunks, { type: rec ? rec.mimeType : "audio/webm" });
   }
   cancelMic() {
+    this.request = null;
     try { this.recorder?.stop(); } catch {}
     this.recorder = null;
     this.chunks = [];
@@ -120,6 +127,116 @@ class PhysicalAdapter {
 const adapter = new VirtualAdapter();
 void PhysicalAdapter;
 
+// 25 waveform bars inside the ring core (built here so the markup stays light).
+for (let i = 0; i < 25; i++) $("wave").appendChild(document.createElement("i"));
+
+// ── Browser speech fallback ────────────────────────────────────────────────
+// Used when the server has no ElevenLabs key (or this browser cannot record)
+// so voice still works wherever the Web Speech API is available. Text is
+// collected locally; audio never leaves the browser on this path.
+const SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
+class BrowserSpeech {
+  constructor() {
+    this.rec = null; this.active = false; this.stopping = false;
+    this.finals = []; this.interim = ""; this.errorCode = null;
+    this.phase = 0; this.pending = null; this.onFail = null;
+    this.resolveStop = null; this.stopTimer = 0;
+  }
+  get supported() { return Boolean(SpeechRecognitionCtor); }
+  text() { return [...this.finals, this.interim].filter(Boolean).join(" ").trim(); }
+  start() {
+    if (!SpeechRecognitionCtor) return Promise.reject(new Error("browser speech unavailable"));
+    const rec = this.rec = new SpeechRecognitionCtor();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = navigator.language || "en-US";
+    this.finals = []; this.interim = ""; this.errorCode = null; this.stopping = false;
+    rec.onresult = (e) => {
+      this.interim = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        const t = String(r[0]?.transcript || "").trim();
+        if (!t) continue;
+        if (r.isFinal) this.finals.push(t); else this.interim += (this.interim ? " " : "") + t;
+      }
+      const shown = this.text();
+      if (shown) $("transcript").textContent = "“" + shown + "”";
+    };
+    rec.onerror = (e) => {
+      if (this.rec !== rec) return;
+      const code = e.error || "speech_error";
+      // Chrome fires "no-speech" after a quiet pause; restart on end instead of failing.
+      if (code === "no-speech" && this.active && !this.stopping) { this.errorCode = null; return; }
+      this.errorCode = code;
+      const pending = this.pending;
+      this.active = false;
+      if (pending && !pending.settled) { pending.settled = true; pending.reject(new Error(code)); }
+      if (this.onFail && !this.stopping) this.onFail(code);
+      this.flush();
+    };
+    rec.onend = () => {
+      if (this.rec !== rec) return;
+      if (this.active && !this.stopping && !this.errorCode) {
+        try { rec.start(); return; } catch { /* fall through to finish */ }
+      }
+      this.active = false;
+      this.flush();
+    };
+    return new Promise((resolve, reject) => {
+      const pending = this.pending = { settled: false, resolve, reject };
+      rec.onstart = () => {
+        if (pending.settled) return;
+        pending.settled = true; this.pending = null; this.active = true; resolve();
+      };
+      try { rec.start(); } catch (err) { pending.settled = true; this.pending = null; reject(err); return; }
+      setTimeout(() => {
+        if (pending.settled) return;
+        pending.settled = true; this.pending = null;
+        try { rec.abort(); } catch {}
+        reject(new Error("speech input did not start"));
+      }, 8000);
+    });
+  }
+  rms() {
+    if (!this.active) return 0;
+    this.phase += 0.33;
+    return 0.12 + Math.abs(Math.sin(this.phase)) * 0.16 + Math.abs(Math.sin(this.phase * 2.3 + 1)) * 0.06;
+  }
+  stop() {
+    if (!this.rec) return Promise.resolve(this.text());
+    this.stopping = true;
+    return new Promise((resolve) => {
+      this.resolveStop = resolve;
+      try { this.rec.stop(); } catch { this.finish(); }
+      this.stopTimer = setTimeout(() => this.finish(), 1500);
+    });
+  }
+  flush() {
+    const done = this.resolveStop;
+    if (!done) return;
+    this.resolveStop = null;
+    clearTimeout(this.stopTimer);
+    done(this.text());
+  }
+  finish() {
+    const rec = this.rec;
+    this.rec = null; this.active = false; this.stopping = true;
+    try { rec?.abort?.(); } catch {}
+    this.flush();
+  }
+  cancel() {
+    this.stopping = true; this.active = false; this.finals = []; this.interim = "";
+    clearTimeout(this.stopTimer);
+    const pending = this.pending; this.pending = null;
+    if (pending && !pending.settled) { pending.settled = true; pending.reject(new Error("cancelled")); }
+    const rec = this.rec; this.rec = null;
+    try { rec?.abort?.(); } catch {}
+    if (this.resolveStop) { const r = this.resolveStop; this.resolveStop = null; r(""); }
+  }
+}
+const speech = new BrowserSpeech();
+let useBrowserSpeech = false;
+
 // ── Cloud client (device session; keys never leave the backend) ───────────
 let cfg = null;
 let dev = null;
@@ -147,7 +264,7 @@ async function api(path, body, extraHeaders) {
 }
 async function registerDevice() {
   const secret = devSecret || cfg?.devSecret || "";
-  if (!secret) { toast("No dev secret — paste it in the dev panel field below"); return null; }
+  if (!secret) { $("pairPanel").open = true; $("pairCode").focus(); return null; }
   const res = await fetch("/api/ring/devices/register", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-ring-dev-secret": secret },
@@ -166,49 +283,54 @@ async function registerDevice() {
 
 // ── State machine (14 ring states) ─────────────────────────────────────────
 const STATE_LABELS = {
-  disconnected: "Disconnected",
+  disconnected: "Not connected",
   connected: "Connected",
-  idle: "Idle — tap the ring to talk",
-  activating: "Activating…",
-  listening: "Listening… just talk",
-  processing: "Processing audio…",
+  idle: "Ready — tap the ring to speak",
+  activating: "Starting microphone…",
+  listening: "Listening — tap the ring again to send",
+  processing: "Transcribing…",
   thinking: "Thinking…",
   executing: "Working on it…",
-  waiting_for_approval: "Approval required",
+  waiting_for_approval: "Waiting for your approval",
   speaking: "Speaking…",
   completed: "Done",
-  failed: "Something failed",
-  muted: "Muted — microphone off",
+  failed: "Something went wrong",
+  muted: "Microphone muted",
   reconnecting: "Reconnecting…",
 };
 let state = "disconnected";
 let muted = false;
 let power = true;
-let currentTaskId = null;
+let currentTaskId = localStorage.getItem("ring.taskId") || null;
 const spokenTasks = new Set();
+
+function rememberTask(taskId) {
+  if (taskId) { try { localStorage.setItem("ring.taskId", taskId); } catch {} }
+  else { try { localStorage.removeItem("ring.taskId"); } catch {} }
+}
+function clearCurrentTask() {
+  currentTaskId = null;
+  currentApprovalId = null;
+  rememberTask(null);
+}
 
 function setState(next, detail) {
   state = next;
   document.body.dataset.state = next;
   $("stateLabel").textContent = STATE_LABELS[next] || next;
-  $("connPill").textContent =
-    next === "disconnected" ? "● disconnected" :
-    next === "reconnecting" ? "● reconnecting…" : "● connected";
-  $("connPill").classList.toggle("on", next !== "disconnected" && next !== "reconnecting");
+  renderConnection();
   $("cancelBtn").hidden = !(next === "listening" || next === "activating");
   if (detail) logLine(`state ${next}: ${detail}`);
 }
 function haptic(name) { adapter.vibrate(HAPTICS[name] || 25); }
 
 // ── Voice capture flow ─────────────────────────────────────────────────────
-let captureMode = null; // "tap" | "hold"
-let silenceTimer = null;
-let heardSpeech = false;
+let captureMode = null;
 let waveRaf = 0;
 
 function drawWave() {
   const bars = $("wave").children;
-  const rms = adapter.rms ? adapter.rms() : 0;
+  const rms = useBrowserSpeech ? speech.rms() : adapter.rms ? adapter.rms() : 0;
   for (let i = 0; i < bars.length; i++) {
     const v = state === "speaking"
       ? 5 + Math.abs(Math.sin(Date.now() / 180 + i)) * 14
@@ -224,44 +346,61 @@ async function startListening(mode) {
   if (!dev) { toast("Ring not registered yet"); return; }
   if (muted) { setState("muted"); toast("Microphone is muted"); return; }
   if (state === "listening" || state === "activating") return;
-  captureMode = mode;
-  heardSpeech = false;
+  const capture = captureMode = { mode };
+  // No server transcription key? Use the browser's speech engine when it exists.
+  useBrowserSpeech = !cfg?.elevenlabsConfigured && speech.supported;
   setState("activating");
   haptic("activate");
   try {
-    await adapter.startMic();
+    // Never hang in "activating" if the permission prompt is ignored or
+    // no audio device ever answers getUserMedia.
+    await Promise.race([
+      useBrowserSpeech ? speech.start() : adapter.startMic(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("microphone did not start (no device or permission ignored)")), 20000)),
+    ]);
   } catch (e) {
-    logLine("mic error: " + e.message);
-    setState("failed", "microphone unavailable");
+    if (captureMode !== capture) return;
+    if (useBrowserSpeech) speech.cancel(); else adapter.cancelMic();
+    logLine((useBrowserSpeech ? "speech error: " : "mic error: ") + e.message);
+    setState("failed", useBrowserSpeech ? "speech input unavailable" : "microphone unavailable");
     haptic("error");
-    $("transcript").textContent = "Microphone unavailable — allow mic access, or type a command below.";
+    $("transcript").textContent = useBrowserSpeech
+      ? "Voice input unavailable (" + e.message + ") — allow microphone access, or type a command below."
+      : "Microphone unavailable — allow mic access, or type a command below.";
     return;
+  }
+  if (captureMode !== capture) return;
+  if (useBrowserSpeech) {
+    speech.onFail = (code) => {
+      if (captureMode !== capture || state !== "listening") return;
+      captureMode = null;
+      speech.cancel();
+      cancelAnimationFrame(waveRaf);
+      haptic("error");
+      if (code === "aborted") { $("transcript").textContent = "Didn't catch that — tap and try again."; setState("idle"); return; }
+      $("transcript").textContent = "Voice input stopped (" + code + ") — tap the ring to try again, or type below.";
+      setState("failed");
+    };
   }
   setState("listening");
   startWave();
-  clearInterval(silenceTimer);
-  silenceTimer = setInterval(() => {
-    if (captureMode !== "tap" || state !== "listening") return;
-    const r = adapter.rms ? adapter.rms() : 0;
-    if (r > 0.02) heardSpeech = true;
-    if (heardSpeech && r < 0.006) {
-      // ~900ms of quiet after speech (polled): submit like desktop Live.
-      if (!silenceTimer._quiet) silenceTimer._quiet = Date.now();
-      else if (Date.now() - silenceTimer._quiet > 900) { clearInterval(silenceTimer); void submitCapture(); }
-    } else {
-      silenceTimer._quiet = 0;
-    }
-  }, 120);
+  // Capture stays on until the user taps the ring again (manual stop).
 }
 
 async function submitCapture() {
-  clearInterval(silenceTimer);
-  silenceTimer = null;
   if (state !== "listening" && state !== "activating") return;
+  const wasSpeech = useBrowserSpeech;
   captureMode = null;
   setState("processing");
-  const blob = await adapter.stopMic();
   cancelAnimationFrame(waveRaf);
+  if (wasSpeech) {
+    const spoken = String((await speech.stop()) || "").trim();
+    if (!spoken) { setState("idle"); $("transcript").textContent = "Didn't catch that — tap and try again."; return; }
+    $("transcript").textContent = "“" + spoken + "”";
+    await sendCommand(spoken);
+    return;
+  }
+  const blob = await adapter.stopMic();
   if (!blob || blob.size === 0) { setState("idle"); return; }
   let transcript = "";
   try {
@@ -275,9 +414,17 @@ async function submitCapture() {
     transcript = String(out?.text ?? "").trim();
   } catch (e) {
     logLine("transcribe failed: " + e.message);
-    setState("failed", "transcription failed");
     haptic("error");
-    $("transcript").textContent = "Transcription failed (" + e.message + ") — type the command below.";
+    if (e.message === "elevenlabs_not_configured" && speech.supported) {
+      cfg = { ...(cfg || {}), elevenlabsConfigured: false };
+      setState("idle");
+      $("transcript").textContent = "Cloud transcription isn't configured — tap the ring to use your browser's speech input, or type below.";
+      return;
+    }
+    setState("failed", "transcription failed");
+    $("transcript").textContent = e.message === "elevenlabs_not_configured"
+      ? "Voice transcription isn't available in this browser — type the command below."
+      : "Transcription failed (" + e.message + ") — type the command below.";
     return;
   }
   if (!transcript) { setState("idle"); $("transcript").textContent = "Didn't catch that — tap and try again."; return; }
@@ -286,10 +433,9 @@ async function submitCapture() {
 }
 
 function cancelListening() {
-  clearInterval(silenceTimer);
-  silenceTimer = null;
   captureMode = null;
   adapter.cancelMic();
+  speech.cancel();
   cancelAnimationFrame(waveRaf);
   haptic("cancel");
   $("transcript").textContent = "";
@@ -337,7 +483,12 @@ async function speak(text) {
   cancelAnimationFrame(waveRaf);
 }
 
+let currentApprovalId = null;
+let deciding = false;
 async function sendCommand(text) {
+  if (deciding || state === "thinking") return;
+  currentApprovalId = null;
+  $("approvalCard").hidden = true;
   setState("thinking");
   haptic("notify");
   const idem = "ring-" + Date.now() + "-" + Math.random().toString(36).slice(2, 9);
@@ -352,23 +503,63 @@ async function sendCommand(text) {
   }
   if (r.threadId) { threadId = r.threadId; localStorage.setItem("ring.threadId", threadId); }
   currentTaskId = r.taskId || null;
+  currentApprovalId = r.approvalId || null;
+  rememberTask(currentTaskId);
   showTask(r, text);
+  renderSources(r.sources);
   if (r.approvalRequired) {
     setState("waiting_for_approval", r.replyText);
     $("replyText").textContent = r.replyText;
-    $("approvalCard").hidden = false;
-    $("approvalSummary").textContent =
-      (r.tool ? `${r.tool.appId}.${r.tool.actionId} ` : "") + JSON.stringify(r.tool?.args ?? {}).slice(0, 260);
+    showApproval(r);
     haptic("approval");
     await speak(r.replyText);
     if (state === "speaking") setState("waiting_for_approval");
     return;
   }
   await speak(r.replyText);
-  if (r.state === "failed") { setState("failed"); haptic("error"); }
-  else if (r.state === "running") { setState("executing", "desktop is performing it"); }
-  else { setState("completed"); haptic("done"); }
-  spokenTasks.add(r.taskId);
+  if (r.state === "failed") { setState("failed"); haptic("error"); clearCurrentTask(); }
+  else if (r.state === "running") { setState("executing", "Working on your request"); return; }
+  else { setState("completed"); haptic("done"); spokenTasks.add(r.taskId); clearCurrentTask(); }
+}
+
+function showApproval(source) {
+  const p = source?.progress || {};
+  const appId = source?.tool?.appId ?? source?.appId ?? source?.task?.appId ?? p.appId;
+  const actionId = source?.tool?.actionId ?? source?.actionId ?? source?.task?.actionId ?? p.actionId;
+  const args = source?.tool?.args ?? p.args ?? {};
+  const lines = [];
+  if (appId || actionId) lines.push([appId || "action", String(actionId || "").replaceAll("_", " ")].join(" · ").trim());
+  for (const [key, value] of Object.entries(args)) {
+    lines.push(key + ": " + (typeof value === "string" ? value : JSON.stringify(value)));
+  }
+  $("approvalSummary").textContent = lines.join("\n");
+  $("approvalCard").hidden = false;
+}
+
+function renderSources(sources) {
+  const el = $("sources");
+  if (!el) return;
+  const list = Array.isArray(sources) ? sources.slice(0, 5) : [];
+  if (!list.length) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = "";
+  const label = document.createElement("span");
+  label.className = "sources-label";
+  label.textContent = "Live web sources:";
+  el.appendChild(label);
+  list.forEach((s, i) => {
+    const a = document.createElement("a");
+    a.href = String(s.url || "#");
+    a.target = "_blank";
+    a.rel = "noreferrer noopener";
+    a.textContent = String(s.title || s.url || "source").slice(0, 70);
+    if (i > 0) el.appendChild(document.createTextNode(" · "));
+    el.appendChild(a);
+  });
 }
 
 function showTask(r, titleOverride) {
@@ -382,72 +573,50 @@ function showTask(r, titleOverride) {
 
 // ── Approval ───────────────────────────────────────────────────────────────
 async function decideApproval(allow) {
-  if (!currentTaskId) return;
+  if (!currentTaskId || !currentApprovalId || deciding) return;
+  deciding = true;
   $("approvalCard").hidden = true;
   setState("executing");
   try {
-    const r = await api(`/api/ring/tasks/${currentTaskId}/approval`, { allow });
+    const r = await api(`/api/ring/tasks/${currentTaskId}/approval`, { allow, approvalId: currentApprovalId });
+    currentApprovalId = null;
+    $("taskStatus").textContent = r.state || "";
     $("replyText").textContent = r.replyText || "";
     await speak(r.replyText);
     if (r.state === "completed") { setState("completed"); haptic("done"); }
     else if (r.state === "cancelled") { setState("idle"); haptic("cancel"); }
     else { setState("failed"); haptic("error"); }
     spokenTasks.add(currentTaskId);
+    clearCurrentTask();
   } catch (e) {
     setState("failed", e.message);
     haptic("error");
     $("replyText").textContent = "Approval request failed: " + e.message;
+  } finally {
+    deciding = false;
+    if (currentApprovalId) void pollCurrentTask();
   }
 }
 $("approveBtn").addEventListener("click", () => void decideApproval(true));
 $("denyBtn").addEventListener("click", () => void decideApproval(false));
 
 // ── Ring gestures ──────────────────────────────────────────────────────────
-let downAt = 0;
-let holdTimer = null;
-let longPressed = false;
-let lastTapAt = 0;
+// One control: tap the ring to start the mic, tap again to stop & send.
 const ring = $("ring");
 ring.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   ring.setPointerCapture?.(e.pointerId);
-  downAt = Date.now();
-  longPressed = false;
-  clearTimeout(holdTimer);
-  holdTimer = setTimeout(() => {
-    if (state === "idle" || state === "connected" || state === "completed") {
-      longPressed = true;
-      logLine("long press → continuous");
-      void startListening("hold");
-    }
-  }, 500);
 });
-ring.addEventListener("pointerup", () => {
-  clearTimeout(holdTimer);
-  const quick = Date.now() - lastTapAt < 350;
-  if (longPressed) {
-    longPressed = false;
-    lastTapAt = Date.now();
-    if (state === "listening") void submitCapture();
-    return;
-  }
-  if (quick && state === "listening") {
-    // Double-tap while listening = configured quick action (mute) + cancel.
-    lastTapAt = 0;
-    toggleMute();
-    return;
-  }
-  lastTapAt = Date.now();
+ring.addEventListener("click", () => {
+  if (!dev) { $("pairPanel").open = true; $("pairCode").focus(); return; }
   if (state === "listening") { void submitCapture(); return; }
-  if (state === "idle" || state === "connected" || state === "completed" || state === "muted") {
-    if (muted) { setState("muted"); toast("Muted — unmute to talk (double-tap ring)"); return; }
+  if (state === "idle" || state === "connected" || state === "completed" || state === "failed") {
+    if (muted) { setState("muted"); toast("Microphone is muted — unmute below"); return; }
     void startListening("tap");
   }
 });
 ring.addEventListener("pointercancel", () => {
-  clearTimeout(holdTimer);
-  if (longPressed && state === "listening") cancelListening();
-  longPressed = false;
+  if (state === "listening") cancelListening();
 });
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -462,7 +631,7 @@ function toggleMute() {
   $("muteBtn").textContent = muted ? "Unmute mic" : "Mute mic";
   $("devMute").textContent = muted ? "Unmute" : "Mute / unmute";
   if (muted) {
-    if (state === "listening") cancelListening();
+    if (state === "listening" || state === "activating") cancelListening();
     setState("muted");
     logLine("microphone muted (capture stopped; cloud unaffected)");
   } else {
@@ -477,7 +646,7 @@ $("textForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const inp = $("textInput");
   const v = inp.value.trim();
-  if (!v || !dev) return;
+  if (!v || !dev || !power || deciding || !["idle", "connected", "completed", "failed", "muted"].includes(state)) return;
   inp.value = "";
   $("transcript").textContent = "“" + v + "”";
   void sendCommand(v);
@@ -485,62 +654,119 @@ $("textForm").addEventListener("submit", (e) => {
 
 // ── Realtime (relay WS + poll fallback, dedupe + reconnect) ───────────────
 let ws = null;
+let authenticated = false;
+let superseded = false;
 let wsBackoff = 1000;
+let reconnectTimer;
+function renderConnection() {
+  const pill = $("connPill");
+  const online = power && authenticated && ws?.readyState === WebSocket.OPEN;
+  const mode = online ? "online" : superseded ? "superseded" : power && dev ? "reconnecting" : "off";
+  pill.dataset.conn = mode;
+  const label = $("connText");
+  if (label) label.textContent = online ? "Connected" : superseded ? "Active elsewhere" : power && dev ? "Reconnecting" : "Not connected";
+  pill.classList.toggle("on", online);
+}
+function disconnectWs() {
+  clearTimeout(reconnectTimer);
+  const previous = ws;
+  authenticated = false;
+  ws = null;
+  previous?.close();
+  renderConnection();
+}
 const seenEvents = new Set();
 function connectWs() {
   if (!dev || !power) return;
-  try { ws?.close(); } catch {}
+  superseded = false;
+  disconnectWs();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const url = `${proto}://${location.host}/slash/link?deviceId=${encodeURIComponent(dev.deviceId)}&linkToken=${encodeURIComponent(dev.linkToken)}`;
-  ws = new WebSocket(url);
-  ws.onopen = () => {
-    wsBackoff = 1000;
-    logLine("ws connected");
-    if (state === "disconnected" || state === "reconnecting") setState("idle");
-    void pollCurrentTask();
-  };
+  const socket = ws = new WebSocket(url);
   ws.onmessage = (ev) => {
+    if (socket !== ws) return;
     let msg;
     try { msg = JSON.parse(String(ev.data)); } catch { return; }
-    const key = `${msg.taskId || ""}:${msg.type}:${msg.at || ""}`;
+    if (msg.type === "link.hello") {
+      authenticated = true;
+      wsBackoff = 1000;
+      renderConnection();
+      if (["disconnected", "reconnecting", "connected"].includes(state)) setState(muted ? "muted" : "idle");
+      void pollCurrentTask();
+      return;
+    }
+    const key = [msg.type, msg.taskId, msg.status, msg.notification?.id, msg.at].join(":");
     if (seenEvents.has(key)) return;
     seenEvents.add(key);
     if (seenEvents.size > 400) seenEvents.clear();
+    if (msg.type === "notification" && msg.notification?.title) {
+      toast(msg.notification.title);
+      haptic("notify");
+    }
     if (msg.type === "task.update" && msg.taskId && msg.taskId === currentTaskId) {
       $("taskStatus").textContent = msg.status || "";
       logLine(`ws task.update ${msg.status}`);
-      if (msg.status === "completed" && !spokenTasks.has(msg.taskId)) {
-        spokenTasks.add(msg.taskId);
-        setState("completed");
-        haptic("done");
-      } else if (msg.status === "failed") {
-        setState("failed");
-        haptic("error");
-      }
+      if (!deciding && ["cancelled", "completed", "failed"].includes(msg.status)) void pollCurrentTask();
     }
   };
-  ws.onclose = () => {
-    if (!power) return;
-    setState("reconnecting");
-    setTimeout(connectWs, wsBackoff);
+  ws.onclose = (event) => {
+    if (socket !== ws || !power) return;
+    ws = null;
+    authenticated = false;
+    if (event.code === 4409) {
+      superseded = true;
+      if (state === "listening" || state === "activating") cancelListening();
+      setState("disconnected");
+      $("stateLabel").textContent = "Ring active elsewhere — use Reconnect to switch here.";
+      return;
+    }
+    if (event.code === 4401) {
+      clearPairing();
+      location.reload();
+      return;
+    }
+    renderConnection();
+    reconnectTimer = setTimeout(connectWs, wsBackoff);
     wsBackoff = Math.min(15000, wsBackoff * 2);
   };
-  ws.onerror = () => { try { ws?.close(); } catch {} };
+  ws.onerror = () => socket.close();
 }
 async function pollCurrentTask() {
-  if (!currentTaskId || !dev) return;
+  if (!power || !currentTaskId || !dev || deciding || spokenTasks.has(currentTaskId)) return;
+  const taskId = currentTaskId;
   try {
-    const r = await api(`/api/ring/tasks/${currentTaskId}`);
+    const r = await api(`/api/ring/tasks/${taskId}`);
+    if (!power || taskId !== currentTaskId || deciding || !r.task || spokenTasks.has(taskId)) return;
+    $("taskCard").hidden = false;
+    $("taskTitle").textContent = r.task.title || $("taskTitle").textContent || "Your request";
+    $("taskId").textContent = r.task.taskId || taskId;
     $("taskStatus").textContent = r.task?.status || "";
-    if (r.task?.status === "waiting_for_approval" && r.approval?.decision === "allowed") {
-      // Approved on mobile: execute through the ring approval endpoint.
-      await decideApproval(true);
+    if (r.task.status === "waiting_for_approval" && r.task.approvalId) {
+      // A reload (or another tab) may not know the approval id yet — adopt the
+      // server's pending id; the approval endpoint still validates it.
+      if (r.task.approvalId !== currentApprovalId) {
+        currentApprovalId = r.task.approvalId;
+        logLine("resumed pending approval " + taskId);
+      }
+      $("replyText").textContent = r.task.resultSummary || "This request needs your approval before it runs.";
+      showApproval(r.task);
+      if (state !== "waiting_for_approval" && state !== "speaking") { setState("waiting_for_approval"); haptic("approval"); }
+      return;
+    }
+    currentApprovalId = null;
+    $("approvalCard").hidden = true;
+    if (r.task.status === "cancelled") {
+      spokenTasks.add(taskId);
+      $("replyText").textContent = r.task.resultSummary || "Cancelled.";
+      setState("idle");
+      clearCurrentTask();
       return;
     }
     // Desktop-executed tasks finish here: announce completion once.
     if (r.task?.status === "completed" && !spokenTasks.has(currentTaskId)) {
       spokenTasks.add(currentTaskId);
       $("replyText").textContent = r.task.resultSummary || "Done.";
+      clearCurrentTask();
       await speak(r.task.resultSummary || "Done.");
       setState("completed");
       haptic("done");
@@ -549,6 +775,7 @@ async function pollCurrentTask() {
       $("replyText").textContent = r.task.error || "Task failed.";
       setState("failed");
       haptic("error");
+      clearCurrentTask();
     }
   } catch { /* poll is best-effort */ }
 }
@@ -559,10 +786,12 @@ setInterval(() => {
 // ── Battery simulation ─────────────────────────────────────────────────────
 function renderBattery() {
   const lvl = Math.round(adapter.level);
-  const bars = Math.round(lvl / 20);
-  $("batteryPill").textContent = "▰".repeat(Math.max(0, bars)) + "▱".repeat(Math.max(0, 5 - bars)) + " " + lvl + "%" + (adapter.charging ? " ⚡" : "");
-  $("batteryPill").classList.toggle("low", lvl < 20 && lvl >= 10);
-  $("batteryPill").classList.toggle("critical", lvl < 10);
+  const pill = $("batteryPill");
+  pill.textContent = lvl + "%" + (adapter.charging ? " · charging" : "");
+  pill.style.setProperty("--level", String(lvl));
+  pill.classList.toggle("charging", adapter.charging);
+  pill.classList.toggle("low", lvl < 20 && lvl >= 10);
+  pill.classList.toggle("critical", lvl < 10);
   $("devBattery").value = String(lvl);
   $("devBatteryVal").textContent = lvl + "%";
 }
@@ -587,7 +816,7 @@ $("devToggle").addEventListener("click", () => {
 async function refreshHealth() {
   try {
     const h = await (await fetch("/ring/health")).json();
-    logLine(`cloud model=${h.model} openrouter=${h.openrouterConfigured} elevenlabs=${h.elevenlabsConfigured}`);
+    logLine(`cloud model=${h.model} openrouter=${h.openrouterConfigured} elevenlabs=${h.elevenlabsConfigured} supabase=${h.supabaseConfigured} cloudSync=${h.cloudSync}`);
     lastExchange(h);
   } catch (e) {
     logLine("health failed: " + e.message);
@@ -598,7 +827,7 @@ $("devPower").addEventListener("click", () => {
   $("devPower").textContent = power ? "Power off" : "Power on";
   if (!power) {
     cancelListening();
-    try { ws?.close(); } catch {}
+    disconnectWs();
     setState("disconnected");
   } else {
     setState("connected");
@@ -609,13 +838,13 @@ $("devRegister").addEventListener("click", async () => {
   const d = await registerDevice();
   if (d) { setState("idle"); connectWs(); toast("Ring registered — same account as mobile"); }
 });
-$("devReconnect").addEventListener("click", () => { setState("reconnecting"); connectWs(); });
+$("devReconnect").addEventListener("click", connectWs);
 $("devNotify").addEventListener("click", () => { haptic("notify"); toast("Notification (simulated)"); });
 $("devTap").addEventListener("click", () => {
   if (state === "listening") void submitCapture();
   else void startListening("tap");
 });
-$("devLong").addEventListener("click", () => void startListening("hold"));
+$("devLong").addEventListener("click", () => void startListening("tap"));
 $("devDouble").addEventListener("click", () => toggleMute());
 $("devCancel").addEventListener("click", cancelListening);
 $("devMute").addEventListener("click", toggleMute);
@@ -630,22 +859,70 @@ $("devBattery").addEventListener("input", (e) => { adapter.level = Number(e.targ
 $("devIdField").value = dev?.deviceId || "(not registered)";
 
 // ── Init ───────────────────────────────────────────────────────────────────
+function clearPairing() {
+  disconnectWs();
+  adapter.cancelMic();
+  speech.cancel();
+  localStorage.removeItem("ring.device.v1");
+  localStorage.removeItem("ring.threadId");
+  localStorage.removeItem("ring.taskId");
+}
+$("pairPanel").open = !dev;
+$("pairForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const field = $("pairCode");
+  if ($("pairSubmit").disabled) return;
+  $("pairSubmit").disabled = true;
+  field.removeAttribute("aria-invalid");
+  $("pairMessage").textContent = "Pairing…";
+  try {
+    // Never send the previous account's headers or log the new link token.
+    const response = await fetch("/api/ring/pair/claim", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: field.value.trim(), name: "OpenSlash Ring (virtual)" }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.deviceId || !result.linkToken) {
+      field.setAttribute("aria-invalid", "true");
+      field.select();
+      throw new Error(result.error || "Pairing failed. Request a new code.");
+    }
+    clearPairing();
+    localStorage.setItem("ring.device.v1", JSON.stringify({ deviceId: result.deviceId, linkToken: result.linkToken }));
+    location.reload();
+  } catch (error) {
+    $("pairMessage").textContent = error.message;
+    $("pairSubmit").disabled = false;
+  }
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === "ring.device.v1") {
+    disconnectWs();
+    adapter.cancelMic();
+    dev = null;
+    power = false;
+    setState("disconnected");
+    $("stateLabel").textContent = "Pairing changed in another tab. Reload to use this ring.";
+  }
+});
 (async () => {
   try { cfg = await (await fetch("/ring/config")).json(); } catch { cfg = {}; }
-  logLine(`model=${cfg.model || "?"} openrouter=${cfg.openrouterConfigured} elevenlabs=${cfg.elevenlabsConfigured}`);
+  logLine(`model=${cfg.model || "?"} openrouter=${cfg.openrouterConfigured} elevenlabs=${cfg.elevenlabsConfigured} supabase=${cfg.supabaseConfigured}`);
+  const cloudPill = $("cloudPill");
+  if (cloudPill) {
+    cloudPill.hidden = false;
+    cloudPill.textContent = cfg.supabaseConfigured ? "Cloud sync on" : "Cloud sync off";
+    cloudPill.classList.toggle("on", Boolean(cfg.supabaseConfigured));
+  }
   if (!devSecret && cfg.devSecret) { devSecret = cfg.devSecret; localStorage.setItem("ring.devSecret", devSecret); }
   renderBattery();
-  if (!dev && devSecret) {
-    const d = await registerDevice();
-    if (d) { setState("idle"); connectWs(); return; }
-  }
   if (dev) {
     $("devIdField").value = dev.deviceId;
-    setState("connected");
+    setState("reconnecting");
     connectWs();
-    setTimeout(() => { if (state === "connected") setState("idle"); }, 600);
+    if (currentTaskId) void pollCurrentTask();
   } else {
     setState("disconnected");
-    logLine("not registered — open dev panel → Register device");
+    logLine("Enter a pairing code from OpenSlash.");
   }
 })();

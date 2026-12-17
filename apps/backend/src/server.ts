@@ -73,6 +73,21 @@ declare module "fastify" {
 
 const STAGING_ROOT = process.env.RIDE_STAGING_ROOT ?? join(process.cwd(), "data", "staging");
 
+// Both the mobile app's Supabase session and the desktop's exchanged JWT
+// must map to the same local account. Never trust an unverified JWT payload.
+function userForCloudEmail(email: string): AuthUser {
+  const existing = db.prepare("SELECT * FROM users WHERE email = ?").get(email) as AuthUser | undefined;
+  if (existing) return existing;
+  const id = genId("usr");
+  const stamp = now();
+  db.prepare(
+    "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at) VALUES (?, ?, ?, ?, 'user', ?, ?)",
+  ).run(id, email, "", String(email.split("@")[0] ?? "User"), stamp, stamp);
+  db.prepare("INSERT OR IGNORE INTO subscriptions (id, user_id, plan, status, billing_cycle, current_period_start, current_period_end, created_at, updated_at) VALUES (?, ?, 'basic', 'active', 'monthly', ?, ?, ?, ?)")
+    .run(`sub-${id}`, id, stamp, stamp + 30 * 24 * 60 * 60 * 1000, stamp, stamp);
+  return db.prepare("SELECT * FROM users WHERE id = ?").get(id) as AuthUser;
+}
+
 /** Server-side build of products, entitlements, deployments, marketplace. */
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? "info" } });
@@ -113,6 +128,10 @@ export async function buildApp(): Promise<FastifyInstance> {
         req.auth = claims;
         const row = db.prepare("SELECT * FROM users WHERE id = ?").get(claims.sub) as Row | undefined;
         if (row) req.user = row as AuthUser;
+      }
+      if (!req.user && /^\/api\/(slash|ring)\//.test(req.url) && token.split(".").length === 3) {
+        const identity = await supabaseUserFromAccessToken(token).catch(() => null);
+        if (identity) req.user = userForCloudEmail(identity.email);
       }
       
       // Also check admin session (for master panel)
@@ -281,17 +300,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     const identity = await supabaseUserFromAccessToken(accessToken).catch(() => null);
     if (!identity) return reply.code(401).send({ error: "Google sign-in could not be verified" });
 
-    let row = db.prepare("SELECT * FROM users WHERE email = ?").get(identity.email) as Row | undefined;
-    const stamp = now();
-    if (!row) {
-      const id = genId("usr");
-      db.prepare(
-        "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at) VALUES (?, ?, ?, ?, 'user', ?, ?)",
-      ).run(id, identity.email, "", String(identity.email.split("@")[0] ?? "User"), stamp, stamp);
-      db.prepare("INSERT OR IGNORE INTO subscriptions (id, user_id, plan, status, billing_cycle, current_period_start, current_period_end, created_at, updated_at) VALUES (?, ?, 'basic', 'active', 'monthly', ?, ?, ?, ?)")
-        .run(`sub-${id}`, id, stamp, stamp + 30 * 24 * 60 * 60 * 1000, stamp, stamp);
-      row = db.prepare("SELECT * FROM users WHERE id = ?").get(id) as Row;
-    }
+    const row = userForCloudEmail(identity.email);
     audit(String(row.id), "auth.google", `email=${identity.email}`);
     // Supabase owns the cloud copy of who this user is. The mirror is best
     // effort: a cloud hiccup must not fail a sign-in that already succeeded.

@@ -19,8 +19,8 @@ const FREE_ONLY_PLANS = new Set(["free", "trial", "student"]);
 
 /** Used when the operator has never published anything. */
 const DEFAULT_SLOTS: Record<string, string> = {
-  reasoning: "nvidia/nemotron-3-ultra-550b-a55b",
-  coding: "minimaxai/minimax-m3.1-flash",
+  reasoning: "nvidia/nemotron-3-ultra-550b-a55b:free",
+  coding: "nvidia/nemotron-3-ultra-550b-a55b:free",
   // Creative deliverables are authored by the same MiniMax brain as code.
   creative: "minimaxai/minimax-m3.1-flash",
 };

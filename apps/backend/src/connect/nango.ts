@@ -38,6 +38,10 @@ export async function executeNangoProxy(input: NangoProxyInput): Promise<unknown
   const providerConfigKey = input.providerConfigKey.trim();
   const connectionId = input.connectionId.trim();
   const endpoint = input.endpoint.trim().replace(/^\/+/, "");
+  const target = new URL(`https://api.nango.dev/proxy/${endpoint}`);
+  if (!target.pathname.startsWith("/proxy/") || endpoint.includes("\\") || /%2f|%5c|%2e/i.test(endpoint.split("?")[0] ?? "")) {
+    throw new NangoError(400, "invalid provider endpoint");
+  }
   if (!providerConfigKey || !connectionId || !endpoint) {
     throw new NangoError(400, "providerConfigKey, connectionId and endpoint are required");
   }
@@ -48,8 +52,9 @@ export async function executeNangoProxy(input: NangoProxyInput): Promise<unknown
 
   let res: Response;
   try {
-    res = await fetch(`https://api.nango.dev/proxy/${endpoint}`, {
+    res = await fetch(target, {
       method,
+      redirect: "error",
       headers: {
         Authorization: `Bearer ${key}`,
         "Content-Type": "application/json",

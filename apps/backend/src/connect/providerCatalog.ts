@@ -256,10 +256,11 @@ export async function getCloudCatalog(): Promise<CloudCatalog> {
   }
 }
 
-export async function searchCloudApps(opts: { q?: string; limit?: number; offset?: number; provider?: string }) {
+export async function searchCloudApps(opts: { q?: string; limit?: number; offset?: number; provider?: string; excludeKeys?: Set<string> }) {
   const catalog = await getCloudCatalog();
   const q = String(opts.q ?? "").trim().toLowerCase();
   let apps = catalog.apps;
+  if (opts.excludeKeys) apps = apps.filter(a => !opts.excludeKeys?.has(a.key));
   if (opts.provider) {
     const p = opts.provider.toLowerCase();
     apps = apps.filter((a) => a.providers.includes(p));
@@ -379,23 +380,67 @@ export async function createComposioConnectLink(
   return { redirectUrl, authConfigId };
 }
 
-export async function listComposioConnectedAccounts(userId: string): Promise<Array<{ toolkit: string; status: string }>> {
+export async function listComposioConnectedAccounts(userId: string): Promise<Array<{ id: string; toolkit: string; status: string }>> {
   const key = composioKey();
   if (!key) return [];
   const res = await fetch(`${COMPOSIO_V31}/connected_accounts?user_ids=${encodeURIComponent(userId)}&limit=100`, {
     headers: { "x-api-key": key, Accept: "application/json" },
     signal: AbortSignal.timeout(30_000),
   }).catch(() => null);
-  if (!res?.ok) return [];
+  if (!res?.ok) throw new ComposioConnectError(502, "Could not check connected accounts");
   const data = (await res.json().catch(() => ({}))) as {
-    items?: Array<{ status?: string; toolkit?: { slug?: string } | string }>;
+    items?: Array<{ id?: string; user_id?: string; status?: string; toolkit?: { slug?: string } | string }>;
   };
   return (data.items ?? [])
+    .filter(item => !!item.id && item.user_id === userId)
     .map((item) => ({
+      id: String(item.id),
       toolkit: typeof item.toolkit === "string" ? item.toolkit : String(item.toolkit?.slug ?? ""),
       status: String(item.status ?? ""),
     }))
     .filter((x) => x.toolkit);
+}
+
+/** Never return credentials, metadata or other tenants' connection IDs. */
+export async function listNangoAccounts(userId: string) {
+  const key = nangoKey();
+  if (!key) return [];
+  const query = new URLSearchParams({ "tags[end_user_id]": userId, limit: "100" });
+  const res = await fetch(`${NANGO_API}/connections?${query}`, {
+    headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(12_000),
+  });
+  if (!res.ok) throw new NangoConnectError(502, "Could not check connected accounts");
+  const data = await res.json() as { connections?: Array<{
+    connection_id: string; provider_config_key: string; provider?: string;
+    tags?: { end_user_id?: string }; errors?: Array<{ type: string }>;
+  }> };
+  return (data.connections ?? [])
+    .filter(c => c.tags?.end_user_id === userId && c.connection_id && c.provider_config_key)
+    .map(c => ({
+      id: c.connection_id, integration: c.provider_config_key, toolkit: c.provider || c.provider_config_key,
+      status: c.errors?.some(e => e.type === "auth") ? "EXPIRED" : "ACTIVE",
+    }));
+}
+
+/** Recheck ownership at mutation time, including the exact integration for Nango. */
+export async function disconnectHostedAccount(userId: string, lane: string, id: string, integration?: string) {
+  if (!id || id === "." || id === "..") return false;
+  let url: string;
+  let headers: Record<string, string>;
+  if (lane === "nango") {
+    const accounts = await listNangoAccounts(userId);
+    if (!integration || !accounts.some(c => c.id === id && c.integration === integration)) return false;
+    url = `${NANGO_API}/connections/${encodeURIComponent(id)}?provider_config_key=${encodeURIComponent(integration)}`;
+    headers = { Authorization: `Bearer ${nangoKey()}` };
+  } else if (lane === "composio") {
+    const accounts = await listComposioConnectedAccounts(userId);
+    if (!accounts.some(c => c.id === id)) return false;
+    url = `${COMPOSIO_V31}/connected_accounts/${encodeURIComponent(id)}`;
+    headers = { "x-api-key": composioKey() };
+  } else return false;
+  const result = await fetch(url, { method: "DELETE", headers, signal: AbortSignal.timeout(15_000) });
+  if (!result.ok) throw new Error("Could not disconnect account");
+  return true;
 }
 
 /* ── Nango connect ────────────────────────────────────────────────────── */

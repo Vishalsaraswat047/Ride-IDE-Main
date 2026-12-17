@@ -207,6 +207,7 @@ void (() => {
     client_id_enc TEXT,
     client_secret_enc TEXT,
     webhook_secret_enc TEXT,
+    metadata TEXT DEFAULT '{}',
     expires_at INTEGER,
     last_verified_at INTEGER,
     last_refresh_at INTEGER,
@@ -301,6 +302,41 @@ void (() => {
     connection_id TEXT DEFAULT '',
     detail TEXT DEFAULT '',
     attempts INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+  -- Universal executor: jobs (idempotency + results) and append-only logs
+  CREATE TABLE IF NOT EXISTS connect_execution_jobs (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    connection_id TEXT,
+    provider TEXT NOT NULL DEFAULT '',
+    action_id TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    input_redacted TEXT DEFAULT '{}',
+    result TEXT,
+    error_kind TEXT DEFAULT '',
+    error TEXT DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER,
+    created_at INTEGER NOT NULL,
+    finished_at INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_connect_jobs_idempotency
+    ON connect_execution_jobs(user_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_connect_jobs_user ON connect_execution_jobs(user_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS connect_execution_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    execution_id TEXT,
+    user_id TEXT,
+    provider TEXT DEFAULT '',
+    action_id TEXT DEFAULT '',
+    status_code INTEGER,
+    normalized_error TEXT DEFAULT '',
+    latency_ms INTEGER,
     created_at INTEGER NOT NULL
   );
 
@@ -913,6 +949,18 @@ void (() => {
 
 export interface Row {
   [k: string]: unknown;
+}
+
+// ── Connect migrations (idempotent, run at every boot) ────────────────────
+// connections.metadata carries non-secret connection preferences such as
+// the user's default account per provider ({"isDefault":true}).
+try {
+  const cols = db.prepare("PRAGMA table_info(connect_connections)").all() as Row[];
+  if (!cols.some((c) => String(c.name) === "metadata")) {
+    db.exec("ALTER TABLE connect_connections ADD COLUMN metadata TEXT DEFAULT '{}'");
+  }
+} catch {
+  /* fresh DBs get the column from CREATE TABLE paths that include it */
 }
 
 export function now(): number {

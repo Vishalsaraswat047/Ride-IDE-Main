@@ -60,7 +60,7 @@ export async function executeComposioTool(input: ComposioExecuteInput): Promise<
     throw new ComposioError(502, "composio_unreachable");
   }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
+  if (!res.ok || data.successful === false || data.error || Object.keys(data).length === 0) {
     const detail =
       (data.error as { message?: string } | undefined)?.message ??
       `composio_http_${res.status}`;

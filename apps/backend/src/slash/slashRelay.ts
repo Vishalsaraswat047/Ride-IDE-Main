@@ -13,6 +13,7 @@ import type { FastifyInstance } from "fastify";
 import { WebSocketServer, type WebSocket } from "ws";
 import { db, now, type Row } from "../db.js";
 import { getDevice, hashLinkToken, hasGrant, touchDevice } from "./slashDb.js";
+import { ringCloudMirrorTask } from "../ring/ringCloud.js";
 import { spendTaskCredits, refundTaskCredits, TASK_CREDIT_COSTS, type TaskType } from "../credits.js";
 
 interface LinkSocket {
@@ -61,23 +62,27 @@ function notifyMobilesOfPresence(userId: string, desktopId: string, online: bool
   sendToGrantedMobiles(userId, desktopId, { type: "device.presence", desktopDeviceId: desktopId, online, at: now() });
 }
 
-function closeSocket(deviceId: string): void {
+function closeSocket(deviceId: string, ringCode?: number): void {
   const s = sockets.get(deviceId);
   if (!s) return;
   sockets.delete(deviceId);
   touchDevice(deviceId, false);
   if (s.platform === "desktop") notifyMobilesOfPresence(s.userId, deviceId, false);
   try {
-    s.ws.close();
+    if (s.platform === "ring" && ringCode) s.ws.close(ringCode);
+    else s.ws.close();
   } catch {}
 }
 
 export function kickDevice(deviceId: string): void {
-  closeSocket(deviceId);
+  closeSocket(deviceId, 4401);
 }
 
 export async function registerSlashRelay(app: FastifyInstance): Promise<void> {
   const wss = new WebSocketServer({ noServer: true });
+  // A server restart drops all of its sockets, including those whose close
+  // event could not be persisted before shutdown.
+  db.prepare("UPDATE slash_devices SET online = 0 WHERE online = 1").run();
 
   app.server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://x");
@@ -102,6 +107,11 @@ export async function registerSlashRelay(app: FastifyInstance): Promise<void> {
     }
   }, 30_000);
   beat.unref?.();
+  app.addHook("preClose", async () => {
+    clearInterval(beat);
+    for (const ws of wss.clients) ws.terminate();
+    wss.close();
+  });
 
   wss.on("connection", (ws: WebSocket, req) => {
     const url = new URL(req.url ?? "/", "http://x");
@@ -115,7 +125,7 @@ export async function registerSlashRelay(app: FastifyInstance): Promise<void> {
       return;
     }
     // Single session per device: the newest connection wins.
-    closeSocket(deviceId);
+    closeSocket(deviceId, 4409);
     const sess: LinkSocket = { ws, userId: String(dev.user_id), deviceId, platform: String(dev.platform), alive: true };
     sockets.set(deviceId, sess);
     touchDevice(deviceId, true);
@@ -124,16 +134,19 @@ export async function registerSlashRelay(app: FastifyInstance): Promise<void> {
     flushQueuedTasksForDevice(sess);
 
     ws.on("pong", () => {
+      if (sockets.get(deviceId) !== sess) return;
       sess.alive = true;
+      touchDevice(deviceId, true);
     });
     ws.on("message", (raw) => {
+      if (sockets.get(deviceId) !== sess) return;
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(raw));
       } catch {
         return;
       }
-      handleLinkMessage(sess, msg);
+      if (msg && typeof msg === "object" && !Array.isArray(msg)) handleLinkMessage(sess, msg);
     });
     ws.on("close", () => {
       if (sockets.get(deviceId) === sess) {
@@ -167,6 +180,14 @@ function flushQueuedTasksForDevice(sess: LinkSocket): void {
 function handleLinkMessage(sess: LinkSocket, msg: Record<string, unknown>): void {
   const type = String(msg.type ?? "");
   const nowMs = now();
+  if (msg.taskId) {
+    const owner = db.prepare("SELECT user_id, destination FROM slash_tasks WHERE task_id = ?")
+      .get(String(msg.taskId)) as Row | undefined;
+    if (owner && (owner.user_id !== sess.userId || owner.destination === "cloud")) {
+      sess.ws.send(JSON.stringify({ type: "command.rejected", reason: "not-device-task", at: nowMs }));
+      return;
+    }
+  }
 
   // ── mobile → desktop commands (grant-gated) ──────────────────────────
   if (sess.platform === "android") {
@@ -265,13 +286,25 @@ function handleLinkMessage(sess: LinkSocket, msg: Record<string, unknown>): void
     if ((type === "task.status" || type === "task.result" || type === "task.done") && msg.taskId) {
       const status = String(msg.status ?? (type === "task.result" || type === "task.done" ? "completed" : ""));
       if (status) {
-        db.prepare("UPDATE slash_tasks SET status = ?, result_summary = COALESCE(?, result_summary), error = COALESCE(?, error), updated_at = ? WHERE task_id = ?").run(
+        const taskId = String(msg.taskId);
+        const task = db.prepare(
+          "SELECT t.origin_device, t.title, d.platform FROM slash_tasks t LEFT JOIN slash_devices d ON d.device_id = t.origin_device AND d.user_id = t.user_id WHERE t.task_id = ? AND t.user_id = ?",
+        ).get(taskId, sess.userId) as Row | undefined;
+        db.prepare("UPDATE slash_tasks SET status = ?, result_summary = COALESCE(?, result_summary), error = COALESCE(?, error), updated_at = ? WHERE task_id = ? AND user_id = ?").run(
           status,
           msg.summary ? String(msg.summary) : null,
           msg.error ? String(msg.error) : null,
           nowMs,
-          String(msg.taskId),
+          taskId,
+          sess.userId,
         );
+        if (task?.platform === "ring") {
+          void ringCloudMirrorTask(sess.userId, taskId);
+          sendTo(String(task.origin_device), {
+            type: "task.update", taskId, title: task.title, status, at: nowMs,
+            resultSummary: msg.summary ?? "", error: msg.error ?? "",
+          });
+        }
         // Charge once, only after the task actually completed. Retries, model
         // fallbacks and duplicate terminal events resolve to the same ledger row.
         if (status === "completed") {

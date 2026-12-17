@@ -65,7 +65,7 @@ export function verifyToken(token: string): Claims | null {
   if (parts.length !== 3) return null;
   const [header, payload, sig] = parts as [string, string, string];
   const expected = createHmac("sha256", JWT_SECRET).update(`${header}.${payload}`).digest("base64url");
-  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  if (Buffer.byteLength(sig) !== Buffer.byteLength(expected) || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
   try {
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Claims;
     if (claims.exp && claims.exp * 1000 < Date.now()) return null;

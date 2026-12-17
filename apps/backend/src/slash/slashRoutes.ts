@@ -46,6 +46,7 @@ import {
 import { kickDevice, sendToDevice } from "./slashRelay.js";
 import { mirrorThreadToCloud, readThreadsFromCloud, type CloudMessage } from "./slashCloud.js";
 import { mirrorDevice, supabaseUserIdByEmail } from "../supabase.js";
+import { ringCloudGetTask, ringCloudMirrorTask, ringCloudPullTasks } from "../ring/ringCloud.js";
 
 const MAX_FILE_B64 = 8 * 1024 * 1024; // 8 MB per file (~6 MB binary)
 const MAX_FILES_PER_TASK = 10;
@@ -175,6 +176,7 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
     db.prepare(
       "INSERT INTO slash_tasks (task_id, user_id, origin_device, exec_device, destination, title, status, steps_json, progress_json, result_summary, error, files_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, '{}', '', '', '[]', ?, ?)",
     ).run(taskId, req.user.id, originId, execId || null, destination, title, JSON.stringify(Array.isArray(body.steps) ? body.steps.slice(0, 200) : []), stamp, stamp);
+    void ringCloudMirrorTask(req.user.id, taskId);
     // Wake the executor now; if it is offline the row stays queued/waiting
     // and flushQueuedTasksForDevice redelivers it on reconnect.
     let delivered = false;
@@ -188,13 +190,26 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
     const since = Number(q.since ?? 0);
     const limit = Math.min(100, Math.max(1, Number(q.limit ?? 50)));
     const rows = db.prepare("SELECT * FROM slash_tasks WHERE user_id = ? AND updated_at > ? ORDER BY updated_at DESC LIMIT ?").all(req.user.id, since, limit) as Row[];
-    return { tasks: rows.map(publicTask) };
+    // Merge cloud-only rows from Supabase (written by the ring or another
+    // backend instance) so the app sees ring-originated tasks.
+    const seen = new Set(rows.map((r) => String(r.task_id)));
+    const cloud = await ringCloudPullTasks(req.user.id, since).catch(() => []);
+    for (const c of cloud) {
+      if (seen.has(String(c.task_id))) continue;
+      rows.push(c);
+    }
+    rows.sort((a, b) => Number(b.updated_at ?? 0) - Number(a.updated_at ?? 0));
+    return { tasks: rows.slice(0, limit).map(publicTask) };
   });
 
   app.get("/api/slash/tasks/:id", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
     const { id } = req.params as { id: string };
-    const row = db.prepare("SELECT * FROM slash_tasks WHERE task_id = ? AND user_id = ?").get(id, req.user.id) as Row | undefined;
+    let row = db.prepare("SELECT * FROM slash_tasks WHERE task_id = ? AND user_id = ?").get(id, req.user.id) as Row | undefined;
+    if (!row) {
+      const cloudRow = await ringCloudGetTask(req.user.id, id).catch(() => null);
+      if (cloudRow) row = cloudRow;
+    }
     if (!row) return reply.code(404).send({ error: "Task not found" });
     return publicTask(row);
   });
@@ -204,6 +219,7 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
     const { id } = req.params as { id: string };
     const row = db.prepare("SELECT * FROM slash_tasks WHERE task_id = ? AND user_id = ?").get(id, req.user.id) as Row | undefined;
     if (!row) return reply.code(404).send({ error: "Task not found" });
+    if (row.destination === "cloud") return reply.code(409).send({ error: "Cloud tasks are updated by the task worker." });
     const body = req.body as { status?: string; progress?: unknown; steps?: unknown[]; resultSummary?: string; error?: string };
     const updates: string[] = [];
     const vals: Array<string | number | bigint | null | Buffer> = [];
@@ -233,6 +249,7 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
     vals.push(now(), id);
     db.prepare(`UPDATE slash_tasks SET ${updates.join(", ")} WHERE task_id = ?`).run(...vals);
     const updated = db.prepare("SELECT * FROM slash_tasks WHERE task_id = ?").get(id) as Row;
+    void ringCloudMirrorTask(req.user.id, id);
     return publicTask(updated);
   });
 
@@ -285,6 +302,10 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
   app.put("/api/slash/tasks/:id/output", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
     const { id } = req.params as { id: string };
+    if (db.prepare("SELECT 1 FROM slash_tasks WHERE task_id=? AND (user_id<>? OR destination='cloud')").get(id,req.user.id)
+      || db.prepare("SELECT 1 FROM slash_task_outputs WHERE task_id=? AND user_id<>?").get(id,req.user.id)) {
+      return reply.code(409).send({ error: "This task output is not editable." });
+    }
     const body = (req.body ?? {}) as Record<string, unknown>;
 
     const schemaId = String(body.schemaId ?? "");
@@ -368,6 +389,9 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/slash/tasks/:id/approval/request", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
     const { id } = req.params as { id: string };
+    if (db.prepare("SELECT 1 FROM slash_tasks WHERE task_id=? AND destination='cloud'").get(id)) {
+      return reply.code(409).send({ error: "Cloud approvals are created by the task worker." });
+    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const actionId = String(body.actionId ?? "").trim();
     if (!actionId) return reply.code(400).send({ error: "actionId required" });
@@ -396,6 +420,13 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
     const { id } = req.params as { id: string };
     const body = (req.body ?? {}) as Record<string, unknown>;
+    const ringTask = db.prepare(
+      "SELECT 1 FROM slash_tasks WHERE task_id = ? AND user_id = ? AND destination = 'cloud'",
+    ).get(id, req.user.id);
+    if (ringTask) {
+      const { resolveRingApproval } = await import("../ring/ringRoutes.js");
+      return resolveRingApproval(req, reply, { userId: req.user.id, deviceId: "" });
+    }
     const actionId = String(body.actionId ?? "").trim();
     if (!actionId) return reply.code(400).send({ error: "actionId required" });
 
@@ -410,7 +441,7 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
       time: body.time === undefined ? undefined : String(body.time).slice(0, 120),
       scope: body.scope === undefined ? undefined : String(body.scope).slice(0, 200),
       provider: body.provider === undefined ? undefined : String(body.provider).slice(0, 120),
-      environment: body.environment === undefined ? undefined : String(body.environment).slice(0, 40),
+      environment: "live",
     });
 
     if (result.decision === "blocked") {
@@ -438,6 +469,9 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
     const body = req.body as { threadId?: string; deviceId?: string; title?: string; messages?: unknown[] };
     const threadId = String(body.threadId ?? genId("thd")).slice(0, 80);
+    if (db.prepare("SELECT 1 FROM slash_threads WHERE thread_id=? AND user_id<>?").get(threadId, req.user.id)) {
+      return reply.code(409).send({ error: "Thread id unavailable." });
+    }
     const messages = Array.isArray(body.messages) ? body.messages.slice(-200) : [];
     const stamp = now();
     db.prepare(
@@ -489,7 +523,7 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
       codingModel: row.coding_model,
       visionModel: row.vision_model,
     } : {
-      reasoningModel: "mistralai/mistral-large-4-1t-a52b",
+      reasoningModel: "nvidia/nemotron-3-ultra-550b-a55b:free",
       codingModel: "minimaxai/minimax-m3.1-flash",
       visionModel: "mistralai/mistral-large-4-1t-a52b",
     };
@@ -498,7 +532,7 @@ export async function registerSlashRoutes(app: FastifyInstance): Promise<void> {
   app.post("/api/slash/model-prefs", async (req, reply) => {
     if (!req.user) return reply.code(401).send({ error: "Not authenticated" });
     const body = req.body as { reasoningModel?: string; codingModel?: string; visionModel?: string };
-    const reasoning = String(body.reasoningModel ?? "mistralai/mistral-large-4-1t-a52b").slice(0, 120);
+    const reasoning = String(body.reasoningModel ?? "nvidia/nemotron-3-ultra-550b-a55b:free").slice(0, 120);
     const coding = String(body.codingModel ?? "minimaxai/minimax-m3.1-flash").slice(0, 120);
     const vision = String(body.visionModel ?? "mistralai/mistral-large-4-1t-a52b").slice(0, 120);
     const stamp = now();
