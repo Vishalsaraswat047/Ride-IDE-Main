@@ -1,3 +1,4 @@
+import { listComposioConnectedAccounts } from "../connect/providerCatalog.js";
 import { createRingJobs, publicRingTask, type ToolCall } from "./ringJobs.js";
 import { pushConfigured, pushNotification } from "./ringPush.js";
 import { resolveUser } from "../connect/routes.js";
@@ -455,12 +456,40 @@ export function resolveLocaleContext(input?: { timeZone?: string; locale?: strin
 
 // ── Brain (Nemotron 3 Ultra free via OpenRouter, server-side only) ───────
 
+const APP_LABELS: Record<string, string> = {
+  googlecalendar: "Google Calendar", gmail: "Gmail", googlesheets: "Google Sheets",
+  googledrive: "Google Drive", googledocs: "Google Docs", googletasks: "Google Tasks",
+  googlecontacts: "Google Contacts", slack: "Slack", notion: "Notion", github: "GitHub",
+  outlook: "Microsoft Outlook", microsoftteams: "Microsoft Teams", onedrive: "OneDrive",
+  dropbox: "Dropbox", telegram: "Telegram", discord: "Discord", whatsapp: "WhatsApp",
+  stripe: "Stripe", paypal: "PayPal", shopify: "Shopify", todoist: "Todoist",
+  linear: "Linear", jira: "Jira", trello: "Trello", asana: "Asana", airtable: "Airtable",
+  calendly: "Calendly", zoom: "Zoom", figma: "Figma", hubspot: "HubSpot",
+};
+
+async function connectedAppNames(userId: string): Promise<string[]> {
+  try {
+    const accounts = await listComposioConnectedAccounts(userId);
+    const names = new Set<string>();
+    for (const a of accounts) {
+      if (!a.status || !/^(active|connected|enabled)$/i.test(a.status)) continue;
+      const key = a.toolkit.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (!key) continue;
+      names.add(APP_LABELS[key] ?? key.charAt(0).toUpperCase() + key.slice(1));
+    }
+    return [...names];
+  } catch {
+    return [];
+  }
+}
+
 async function brainTurn(
   transcript: string,
   history: ThreadMsg[],
   web: WebSource[] = [],
   ctx?: LocaleContext,
   language?: LanguageContext,
+  connected: string[] = [],
 ): Promise<{ reply: string; tool: ToolCall | null; tools: ToolCall[] }> {
   const key = openRouterKey();
   if (!key) throw new Error("openrouter_not_configured");
@@ -473,6 +502,12 @@ async function brainTurn(
     "Use \"tool\" for a single action.",
     "Available OpenSlash Connect actions (appId.actionId):",
     ...lines.slice(0, 220),
+    ...(connected.length
+      ? [
+          "Connected apps for this user (these ARE connected and ready — never tell the user to connect them, and never answer that an app is missing when it is listed here):",
+          connected.join(", "),
+        ]
+      : []),
     "Reply with ONLY a JSON object, no fences, no commentary outside it:",
     '{"reply":"your spoken reply","tool":null}',
     'or {"reply":"confirming what you will do","tool":{"appId":"gmail","actionId":"send_message","args":{...}}}',
@@ -705,7 +740,8 @@ const jobs = createRingJobs({
     const shortFollowUp = general && previous && text.trim().split(/\s+/).length <= 9
       && /\b(it|that|this|those|these|them|they|he|she|its|their|one|answer|price|cost|meaning|definition)\b/i.test(text);
     const web = general ? await searchWeb(shortFollowUp ? `${previous.slice(0, 180)} ${text}`.trim() : text) : [];
-    const result = await brainTurn(text, history, web, ctx, language);
+    const connected = await connectedAppNames(userId);
+    const result = await brainTurn(text, history, web, ctx, language, connected);
     return {
       ...result, needsTool,
       sources: web.map(({ title, url }) => ({ title, url })),
