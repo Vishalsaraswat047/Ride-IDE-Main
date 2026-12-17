@@ -625,6 +625,19 @@ let authenticated = false;
 let superseded = false;
 let wsBackoff = 1000;
 let reconnectTimer;
+let helloTimer = null;
+/** Confirm the stored browser pairing is still valid on this backend (DB resets
+ *  or a disconnect elsewhere would otherwise loop on "Reconnecting…"). */
+async function deviceStillValid() {
+  if (!dev) return false;
+  try {
+    const res = await fetch("/api/ring/status", { headers: authHeaders() });
+    if (res.status === 401 || res.status === 403) return false;
+    return true;
+  } catch {
+    return true; // network blip: keep retrying
+  }
+}
 function renderConnection() {
   const pill = $("connPill");
   const online = power && authenticated && ws?.readyState === WebSocket.OPEN;
@@ -650,6 +663,28 @@ function connectWs() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const url = `${proto}://${location.host}/slash/link?deviceId=${encodeURIComponent(dev.deviceId)}&linkToken=${encodeURIComponent(dev.linkToken)}`;
   const socket = ws = new WebSocket(url);
+  clearTimeout(helloTimer);
+  helloTimer = setTimeout(async () => {
+    if (socket !== ws || authenticated) return;
+    // Connected but never greeted: either the pairing is stale or the cloud
+    // is unreachable. Verify once instead of showing "Reconnecting…" forever.
+    const ok = await deviceStillValid();
+    if (socket === ws) {
+      try { socket.close(); } catch {}
+    }
+    if (!ok) {
+      clearPairing();
+      dev = null;
+      power = false;
+      setState("disconnected");
+      $("pairPanel").open = true;
+      $("pairMessage").textContent = "This pairing expired. Enter a new code from the app.";
+      renderConnection();
+      logLine("stored pairing rejected — enter a new six-digit code");
+      renderPairBoxes();
+      $("pairCode").focus();
+    }
+  }, 4500);
   ws.onmessage = (ev) => {
     if (socket !== ws) return;
     let msg;
@@ -657,6 +692,7 @@ function connectWs() {
     if (msg.type === "link.hello") {
       authenticated = true;
       wsBackoff = 1000;
+      clearTimeout(helloTimer);
       renderConnection();
       if (["disconnected", "reconnecting", "connected"].includes(state)) setState(muted ? "muted" : "idle");
       void pollCurrentTask();
@@ -678,6 +714,7 @@ function connectWs() {
   };
   ws.onclose = (event) => {
     if (socket !== ws || !power) return;
+    clearTimeout(helloTimer);
     ws = null;
     authenticated = false;
     if (event.code === 4409) {
@@ -909,9 +946,22 @@ renderPairBoxes();
   renderBattery();
   if (dev) {
     $("devIdField").value = dev.deviceId;
-    setState("reconnecting");
-    connectWs();
-    if (currentTaskId) void pollCurrentTask();
+    const valid = await deviceStillValid();
+    if (!valid) {
+      clearPairing();
+      dev = null;
+      power = false;
+      $("pairPanel").open = true;
+      setState("disconnected");
+      $("pairMessage").textContent = "This pairing expired. Enter a new code from the app.";
+      $("stateLabel").textContent = "Not connected";
+      renderConnection();
+      logLine("stored pairing rejected — enter a new six-digit code");
+    } else {
+      setState("reconnecting");
+      connectWs();
+      if (currentTaskId) void pollCurrentTask();
+    }
   } else {
     setState("disconnected");
     logLine("Enter a pairing code from OpenSlash.");
