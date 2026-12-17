@@ -13,7 +13,7 @@ import type { NormalizedErrorCode } from "./executor.js";
 
 export interface HostedResolution {
   /** Present when the action can be executed on a hosted lane. */
-  call?: { lane: "composio"; accountId: string; toolSlug: string; args: Record<string, unknown> };
+  call?: { lane: "composio"; accountId: string; ownerUserId: string; toolSlug: string; args: Record<string, unknown> };
   /** Present when hosted execution failed before building a call. */
   error?: { code: NormalizedErrorCode; message: string; providerStatus?: number };
   /** True when there is no hosted account/mapping, so the native path decides. */
@@ -356,7 +356,7 @@ export async function resolveHostedCall(args: {
 }): Promise<HostedResolution> {
   if (!composioConfigured()) return { skip: true };
   const aliases = TOOLKITS[args.appId] ?? [norm(args.appId)];
-  let accounts: Array<{ id: string; toolkit: string; status: string }> = [];
+  let accounts: Array<{ id: string; toolkit: string; status: string; owner: string }> = [];
   try {
     accounts = await listComposioConnectedAccounts(args.userId);
   } catch (e) {
@@ -370,7 +370,7 @@ export async function resolveHostedCall(args: {
     const unified = googleUnifiedCall(args.appId, args.actionId, args.input);
     const superAccount = unified ? accounts.find((a) => norm(a.toolkit) === "googlesuper" && isActive(a)) : undefined;
     if (unified && superAccount) {
-      return { call: { lane: "composio", accountId: superAccount.id, toolSlug: unified.slug, args: unified.args } };
+      return { call: { lane: "composio", accountId: superAccount.id, ownerUserId: superAccount.owner || args.userId, toolSlug: unified.slug, args: unified.args } };
     }
   }
   const built = buildHostedTool(args.appId, args.actionId, args.input);
@@ -381,6 +381,7 @@ export async function resolveHostedCall(args: {
     call: {
       lane: "composio",
       accountId: active.id,
+      ownerUserId: active.owner || args.userId,
       toolSlug: built.slug,
       args: built.args,
     },
@@ -398,11 +399,12 @@ export interface HostedExecution {
 
 export async function runHostedCall(args: {
   userId: string;
-  call: { lane: "composio"; accountId: string; toolSlug: string; args: Record<string, unknown> };
+  call: { lane: "composio"; accountId: string; ownerUserId?: string; toolSlug: string; args: Record<string, unknown> };
 }): Promise<HostedExecution> {
   const { call } = args;
   try {
-    const raw = await executeComposioTool({ userId: args.userId, slug: call.toolSlug, args: call.args });
+    // Execute against the Composio user that owns the connected account.
+    const raw = await executeComposioTool({ userId: call.ownerUserId || args.userId, slug: call.toolSlug, args: call.args });
     const result = unwrapComposio(raw);
     if (result && (result.ok === false || result.successful === false || result.error)) {
       const msg = typeof result.error === "string" ? result.error : JSON.stringify(result.error ?? "provider_failed").slice(0, 300);

@@ -380,26 +380,109 @@ export async function createComposioConnectLink(
   return { redirectUrl, authConfigId };
 }
 
-export async function listComposioConnectedAccounts(userId: string): Promise<Array<{ id: string; toolkit: string; status: string }>> {
+/** Decode the email claim from a Google/OIDC id_token without exposing it. */
+function emailFromAccount(item: { data?: unknown }): string {
+  try {
+    const data = item.data as Record<string, unknown> | undefined;
+    if (!data) return "";
+    const direct = data.email ?? data.username;
+    if (typeof direct === "string" && direct.includes("@")) return direct.trim().toLowerCase();
+    const idToken = data.id_token ?? data.idToken;
+    if (typeof idToken !== "string") return "";
+    const part = idToken.split(".")[1];
+    if (!part) return "";
+    const json = Buffer.from(part.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+    const claims = JSON.parse(json) as { email?: string };
+    return String(claims.email ?? "").trim().toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+const emailCache = new Map<string, string>();
+
+/** Resolve the verified email for a `supa:<uuid>` identity via Supabase admin. */
+export async function emailForConnectUser(userId: string): Promise<string> {
+  if (!userId.startsWith("supa:")) return "";
+  const cached = emailCache.get(userId);
+  if (cached) return cached;
+  const base = String(process.env.SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
+  const service = String(process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
+  const id = userId.slice(5);
+  if (!base || !service || !/^[0-9a-f-]{20,}$/i.test(id)) return "";
+  try {
+    const res = await fetch(`${base}/auth/v1/admin/users/${encodeURIComponent(id)}`, {
+      headers: { apikey: service, Authorization: `Bearer ${service}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) return "";
+    const user = (await res.json().catch(() => ({}))) as { email?: string };
+    const email = String(user.email ?? "").trim().toLowerCase();
+    if (email) emailCache.set(userId, email);
+    return email;
+  } catch {
+    return "";
+  }
+}
+
+export interface ComposioAccount {
+  id: string;
+  toolkit: string;
+  status: string;
+  /** Composio user id that owns the account (may be a legacy local id). */
+  owner: string;
+}
+
+/** Legacy identity aliases configured on the server (old local ids that
+ * still own provider connections for a stable Supabase identity). */
+function connectUserAliases(userId: string): string[] {
+  const out = [userId];
+  const raw = String(process.env.CONNECT_USER_ALIASES ?? "").trim();
+  if (!raw) return out;
+  for (const pair of raw.split(";")) {
+    const eq = pair.indexOf("=");
+    if (eq < 1) continue;
+    const who = pair.slice(0, eq).trim();
+    if (who !== userId) continue;
+    for (const id of pair.slice(eq + 1).split(",")) {
+      const clean = id.trim();
+      if (clean && !out.includes(clean)) out.push(clean);
+    }
+  }
+  return out;
+}
+
+export async function listComposioConnectedAccounts(userId: string, email?: string): Promise<ComposioAccount[]> {
   const key = composioKey();
   if (!key) return [];
-  // Composio's user_ids query filter misses some accounts (older project
-  // accounts returned nothing for a valid user), so list and match user_id
-  // ourselves — the project only holds this app's connected accounts.
+  const aliases = connectUserAliases(userId);
+  const wantedEmail = (email ?? await emailForConnectUser(userId)).trim().toLowerCase();
+  // Composio's user_ids query filter misses accounts, so list and match by
+  // our identity id OR the verified provider email (recovers accounts created
+  // before a local database reset).
   const res = await fetch(`${COMPOSIO_V31}/connected_accounts?limit=100`, {
     headers: { "x-api-key": key, Accept: "application/json" },
     signal: AbortSignal.timeout(30_000),
   }).catch(() => null);
   if (!res?.ok) throw new ComposioConnectError(502, "Could not check connected accounts");
   const data = (await res.json().catch(() => ({}))) as {
-    items?: Array<{ id?: string; user_id?: string; status?: string; is_disabled?: boolean; toolkit?: { slug?: string } | string }>;
+    items?: Array<{
+      id?: string; user_id?: string; status?: string; is_disabled?: boolean;
+      toolkit?: { slug?: string } | string; data?: unknown;
+    }>;
   };
   return (data.items ?? [])
-    .filter(item => !!item.id && item.user_id === userId && item.is_disabled !== true)
+    .filter((item) => {
+      if (!item.id || item.is_disabled === true) return false;
+      if (aliases.includes(String(item.user_id ?? ""))) return true;
+      if (!wantedEmail) return false;
+      return emailFromAccount(item) === wantedEmail;
+    })
     .map((item) => ({
       id: String(item.id),
       toolkit: typeof item.toolkit === "string" ? item.toolkit : String(item.toolkit?.slug ?? ""),
       status: String(item.status ?? ""),
+      owner: String(item.user_id ?? ""),
     }))
     .filter((x) => x.toolkit);
 }
