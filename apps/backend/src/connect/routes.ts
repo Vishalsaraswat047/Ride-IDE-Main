@@ -309,7 +309,11 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     if (!user) return reply.code(401).send({ error: "Not authenticated" });
     if (!composioConfigured()) return { ok: true, provider: "composio", connections: [] };
     try {
-      return { ok: true, provider: "composio", connections: await listComposioConnectedAccounts(user.userId) };
+      const accounts = await listComposioConnectedAccounts(user.userId);
+      // Verified only: Composio reports ACTIVE once the provider confirmed the
+      // grant; initiated/expired/disabled accounts are not "connected".
+      const connections = accounts.filter((a) => /^(active|connected)$/i.test(a.status));
+      return { ok: true, provider: "composio", connections };
     } catch { return reply.code(502).send({ error: "Could not refresh connections" }); }
   });
 
@@ -754,11 +758,21 @@ export async function registerConnectRoutes(app: FastifyInstance): Promise<void>
     const user = await resolveUser(req);
     if (!user) return reply.code(401).send({ error: "Not authenticated" });
     const base = publicBase(req);
-    const connections = listConnections(user.userId).map((conn) => {
+    const connections = [];
+    // Only genuinely usable connections are listed: a saved row is not
+    // "connected" until its credential actually resolves with the provider.
+    for (const conn of listConnections(user.userId)) {
+      const status = String(conn.status ?? "");
+      if (!/^(active|connected|verified|ok)$/i.test(status)) continue;
+      try {
+        await validAccessToken(conn);
+      } catch {
+        continue;
+      }
       const provider = getProvider(String(conn.provider));
       const webhookUrl = provider?.webhook ? `${base}/api/connect/webhooks/${conn.provider}/${conn.id}` : undefined;
-      return publicConnection(conn, webhookUrl);
-    });
+      connections.push(publicConnection(conn, webhookUrl));
+    }
     return { ok: true, connections };
   };
   app.get("/api/connect/connections", listConnectionsHandler);

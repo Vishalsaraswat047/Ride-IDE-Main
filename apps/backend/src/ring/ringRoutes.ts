@@ -457,6 +457,8 @@ export function resolveLocaleContext(input?: { timeZone?: string; locale?: strin
 // ── Brain (Nemotron 3 Ultra free via OpenRouter, server-side only) ───────
 
 const APP_LABELS: Record<string, string> = {
+  googlesuper: "Google (Gmail, Calendar, Drive, Docs, Sheets, Contacts)",
+  microsoft_365: "Microsoft 365 (Outlook, OneDrive, Teams, Excel)",
   googlecalendar: "Google Calendar", gmail: "Gmail", googlesheets: "Google Sheets",
   googledrive: "Google Drive", googledocs: "Google Docs", googletasks: "Google Tasks",
   googlecontacts: "Google Contacts", slack: "Slack", notion: "Notion", github: "GitHub",
@@ -475,6 +477,14 @@ async function connectedAppNames(userId: string): Promise<string[]> {
       if (!a.status || !/^(active|connected|enabled)$/i.test(a.status)) continue;
       const key = a.toolkit.toLowerCase().replace(/[^a-z0-9]/g, "");
       if (!key) continue;
+      if (key === "googlesuper") {
+        for (const n of ["Gmail", "Google Calendar", "Google Drive", "Google Docs", "Google Sheets", "Google Contacts"]) names.add(n);
+        continue;
+      }
+      if (key === "microsoft365") {
+        for (const n of ["Microsoft Outlook", "OneDrive", "Microsoft Teams", "Excel"]) names.add(n);
+        continue;
+      }
       names.add(APP_LABELS[key] ?? key.charAt(0).toUpperCase() + key.slice(1));
     }
     return [...names];

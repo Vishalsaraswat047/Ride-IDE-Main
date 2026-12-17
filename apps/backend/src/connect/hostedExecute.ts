@@ -56,6 +56,34 @@ function norm(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+/** Composio's unified provider toolkits cover several services in one grant. */
+const GOOGLE_APPS = new Set(["gmail", "google_calendar", "google_drive", "google_docs", "google_sheets", "google_tasks", "google_contacts"]);
+const GOOGLE_APP_ALIASES = new Set(["gmail", "googlecalendar", "googledrive", "googledocs", "googlesheets", "googletasks", "googlecontacts"]);
+
+function googleUnifiedCall(appId: string, actionId: string, input: Record<string, unknown>): { slug: string; args: Record<string, unknown> } | null {
+  const native = buildHostedTool(appId, actionId, input);
+  if (!native) return null;
+  const map: Record<string, string> = {
+    GOOGLECALENDAR_CREATE_EVENT: "GOOGLESUPER_CREATE_EVENT",
+    GOOGLECALENDAR_UPDATE_EVENT: "GOOGLESUPER_UPDATE_EVENT",
+    GOOGLECALENDAR_DELETE_EVENT: "GOOGLESUPER_DELETE_EVENT",
+    GOOGLECALENDAR_EVENTS_LIST: "GOOGLESUPER_EVENTS_LIST",
+    GOOGLECALENDAR_LIST_CALENDARS: "GOOGLESUPER_LIST_CALENDARS",
+    GMAIL_SEND_EMAIL: "GOOGLESUPER_SEND_EMAIL",
+    GMAIL_CREATE_EMAIL_DRAFT: "GOOGLESUPER_CREATE_EMAIL_DRAFT",
+    GMAIL_FETCH_EMAILS: "GOOGLESUPER_FETCH_EMAILS",
+    GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID: "GOOGLESUPER_FETCH_MESSAGE_BY_MESSAGE_ID",
+    GOOGLEDRIVE_LIST_FILES: "GOOGLESUPER_LIST_FILES",
+    GOOGLEDRIVE_CREATE_FILE_FROM_TEXT: "GOOGLESUPER_CREATE_FILE_FROM_TEXT",
+    GOOGLESHEETS_VALUES_GET: "GOOGLESUPER_VALUES_GET",
+    GOOGLESHEETS_SPREADSHEETS_VALUES_APPEND: "GOOGLESUPER_SPREADSHEETS_VALUES_APPEND",
+    GOOGLESHEETS_CREATE_GOOGLE_SHEET1: "GOOGLESUPER_CREATE_GOOGLE_SHEET1",
+  };
+  const unified = map[native.slug];
+  if (!unified) return null;
+  return { slug: unified, args: native.args };
+}
+
 function str(value: unknown): string {
   return typeof value === "string" ? value.trim() : typeof value === "number" ? String(value) : "";
 }
@@ -327,8 +355,6 @@ export async function resolveHostedCall(args: {
   input: Record<string, unknown>;
 }): Promise<HostedResolution> {
   if (!composioConfigured()) return { skip: true };
-  const built = buildHostedTool(args.appId, args.actionId, args.input);
-  if (!built) return { skip: true };
   const aliases = TOOLKITS[args.appId] ?? [norm(args.appId)];
   let accounts: Array<{ id: string; toolkit: string; status: string }> = [];
   try {
@@ -337,7 +363,19 @@ export async function resolveHostedCall(args: {
     const status = e instanceof ComposioError ? e.status : 502;
     return { error: { code: codeForStatus(status), message: "Could not verify the connected account" } };
   }
-  const active = accounts.find((a) => aliases.includes(norm(a.toolkit)) && (!a.status || /active|connected|enabled/i.test(a.status)));
+  const isActive = (a: { status: string }) => !a.status || /active|connected|enabled/i.test(a.status);
+
+  // Unified Google provider grant (one Google sign-in covers every service).
+  if (GOOGLE_APPS.has(args.appId)) {
+    const unified = googleUnifiedCall(args.appId, args.actionId, args.input);
+    const superAccount = unified ? accounts.find((a) => norm(a.toolkit) === "googlesuper" && isActive(a)) : undefined;
+    if (unified && superAccount) {
+      return { call: { lane: "composio", accountId: superAccount.id, toolSlug: unified.slug, args: unified.args } };
+    }
+  }
+  const built = buildHostedTool(args.appId, args.actionId, args.input);
+  if (!built) return { skip: true };
+  const active = accounts.find((a) => aliases.includes(norm(a.toolkit)) && isActive(a));
   if (!active) return { skip: true };
   return {
     call: {
