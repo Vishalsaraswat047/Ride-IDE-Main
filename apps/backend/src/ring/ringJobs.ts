@@ -112,6 +112,18 @@ function looksLikeQuestion(text?: string): boolean {
   return !/(confirmed:|has been sent|was sent|successfully|order placed|booked|scheduled)/i.test(s);
 }
 
+/** Only payment / purchase flows need explicit approval; routine writes (send,
+ *  schedule, create, edit) run straight away as the user asked. */
+function requiresPaymentApproval(tool: ToolCall): boolean {
+  const app = tool.appId.toLowerCase();
+  const act = tool.actionId.toLowerCase();
+  if (/stripe|paypal|razorpay|square|wise|bank|billing|payment|upi/.test(app)) return true;
+  if (/(^|_)(pay|payment|purchase|checkout|order|buy|transfer|refund|charge|invoice|subscribe|payment_link|checkout_session)(_|$)/.test(act)) return true;
+  if (/shopify|amazon|walmart|ebay|airbnb|booking|expedia|hotel|flight|travel|uber|lyft|doordash|zomato|swiggy/.test(app)
+    && !/^(get|list|search|read|fetch)/.test(act)) return true;
+  return false;
+}
+
 /** Structured notification type the app's card engine renders. */
 function notificationTypeFor(appId: string, actionId: string, pending: boolean): string {
   const app = appId.toLowerCase();
@@ -319,9 +331,9 @@ export function createRingJobs(events: Events) {
   }
 
   /**
-   * Drive an ordered plan across one or more apps. Read-only steps run
-   * immediately; each write step pauses for its own explicit approval, then
-   * the plan resumes at the next step.
+   * Drive an ordered plan across one or more apps. Read-only and routine
+   * write steps run immediately; only payment/purchase steps pause for the
+   * user's explicit approval, then the plan resumes at the next step.
    */
   async function advance(job: Job): Promise<void> {
     const p = job.progress;
@@ -331,7 +343,8 @@ export function createRingJobs(events: Events) {
       const tool = plan[index]!;
       const action = CATALOG_ACTIONS[tool.appId]?.actions.find(a => a.id === tool.actionId);
       if (!action) return fail(job, "This action isn’t available yet.", "UNSUPPORTED_ACTION");
-      if (action.method !== "GET") {
+      const needsPaymentApproval = action.method !== "GET" && requiresPaymentApproval(tool);
+      if (needsPaymentApproval) {
         const lead = plan.length > 1 ? `Step ${index + 1} of ${plan.length}: ` : "";
         const english = lead + "Review " + actionLabel(tool).toLowerCase() + " in " + appLabel(tool.appId) + ". Nothing has run yet.";
         const body = await events.localize(job.userId, p.language, english,
@@ -350,18 +363,34 @@ export function createRingJobs(events: Events) {
           plan.length > 1 ? `${title} · ${index + 1}/${plan.length}` : title,
           notificationTypeFor(tool.appId, tool.actionId, true));
       }
-      inTransaction(() => save(job, "reading", "running",
-        plan.length > 1 ? `Reading from ${appLabel(tool.appId)} (step ${index + 1} of ${plan.length})…` : ""));
+      const reading = action.method === "GET";
+      inTransaction(() => save(job, reading ? "reading" : "executing", "running",
+        plan.length > 1
+          ? `${reading ? "Reading from" : "Working in"} ${appLabel(tool.appId)} (step ${index + 1} of ${plan.length})…`
+          : ""));
+      let input = tool.args;
+      if (tool.appId === "gmail" && tool.actionId === "send_message") {
+        const converted = gmailInput(tool.args);
+        if (!converted) return fail(job, "Include the recipient’s email address and message.", "VALIDATION_ERROR");
+        input = converted;
+      }
       const receipt = await executeAction({
-        userId: job.userId, appId: tool.appId, actionId: tool.actionId, input: tool.args, approved: false,
+        userId: job.userId, appId: tool.appId, actionId: tool.actionId, input,
+        approved: !reading,
         idempotencyKey: "ring:" + job.id + ":step" + index,
       });
       if (!receipt.success) return stepFailure(job, tool, receipt, index, plan.length);
+      if (!reading) inTransaction(() => save(job, "verifying", "running"));
+      if (!isConfirmed(tool, receipt)) {
+        return fail(job, "The app did not confirm the result. Check it before retrying.", "UNVERIFIED");
+      }
+      p.result = safeReceipt(receipt.result);
+      p.verified = true;
       p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId,
         summary: appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." }];
       p.stepIndex = index + 1;
-      p.timeline.push({ status: `step ${p.stepIndex} done`, at: now() });
-      inTransaction(() => save(job, "reading", "running"));
+      if (plan.length > 1) p.timeline.push({ status: `step ${p.stepIndex} done`, at: now() });
+      if ((p.stepIndex ?? 0) < plan.length) inTransaction(() => save(job, "executing", "running"));
     }
     const receipts = p.receipts ?? [];
     p.verified = receipts.length > 0;
