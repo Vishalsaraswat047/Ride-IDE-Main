@@ -292,7 +292,6 @@ const STATE_LABELS = {
   thinking: "Thinking…",
   executing: "Working on it…",
   waiting_for_approval: "Waiting for your approval",
-  speaking: "Speaking…",
   completed: "Done",
   failed: "Something went wrong",
   muted: "Microphone muted",
@@ -332,12 +331,10 @@ function drawWave() {
   const bars = $("wave").children;
   const rms = useBrowserSpeech ? speech.rms() : adapter.rms ? adapter.rms() : 0;
   for (let i = 0; i < bars.length; i++) {
-    const v = state === "speaking"
-      ? 5 + Math.abs(Math.sin(Date.now() / 180 + i)) * 14
-      : Math.min(24, 3 + rms * 260 * (0.5 + Math.abs(Math.sin(i * 1.7 + Date.now() / 300)) * 0.7));
+    const v = Math.min(24, 3 + rms * 260 * (0.5 + Math.abs(Math.sin(i * 1.7 + Date.now() / 300)) * 0.7));
     bars[i].style.height = v.toFixed(1) + "px";
   }
-  if (state === "listening" || state === "speaking") waveRaf = requestAnimationFrame(drawWave);
+  if (state === "listening") waveRaf = requestAnimationFrame(drawWave);
 }
 function startWave() { cancelAnimationFrame(waveRaf); drawWave(); }
 
@@ -442,45 +439,16 @@ function cancelListening() {
   setState(muted ? "muted" : "idle", "cancelled");
 }
 
+/**
+ * OpenSlash has no TTS: the ring never speaks. Every result is delivered as
+ * text in the mobile app's notification centre; the simulator only shows it.
+ */
 async function speak(text) {
   if (!text) return;
-  setState("speaking");
-  startWave();
-  try {
-    const res = await fetch("/api/ring/tts", {
-      method: "POST",
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ text: String(text).slice(0, 1200) }),
-    });
-    if (!res.ok) throw new Error("tts " + res.status);
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    await new Promise((resolve) => {
-      const a = new Audio(url);
-      a.onended = () => { URL.revokeObjectURL(url); resolve(); };
-      a.onerror = () => { URL.revokeObjectURL(url); resolve(); };
-      void a.play().catch(() => { URL.revokeObjectURL(url); resolve(); });
-    });
-  } catch (e) {
-    // ElevenLabs TTS unavailable (e.g. key permission): browser voice is
-    // the explicit last resort so the ring still speaks — never silent.
-    logLine("elevenlabs tts unavailable (" + e.message + ") — browser voice fallback");
-    try {
-      if ("speechSynthesis" in window) {
-        await new Promise((resolve) => {
-          const u = new SpeechSynthesisUtterance(String(text).slice(0, 400));
-          u.rate = 1;
-          let done = false;
-          const finish = () => { if (!done) { done = true; resolve(); } };
-          u.onend = finish;
-          u.onerror = finish;
-          setTimeout(finish, 15000);
-          window.speechSynthesis.speak(u);
-        });
-      }
-    } catch { /* stay silent rather than loop errors */ }
-  }
-  cancelAnimationFrame(waveRaf);
+  const shown = String(text).slice(0, 1200);
+  logLine("result (app notification): " + shown.slice(0, 300));
+  const reply = document.getElementById("replyText");
+  if (reply) reply.textContent = shown;
 }
 
 let currentApprovalId = null;
@@ -513,7 +481,6 @@ async function sendCommand(text) {
     showApproval(r);
     haptic("approval");
     await speak(r.replyText);
-    if (state === "speaking") setState("waiting_for_approval");
     return;
   }
   await speak(r.replyText);

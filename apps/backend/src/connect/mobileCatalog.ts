@@ -254,10 +254,18 @@ export const MOBILE_CATALOG: MobileCatalogEntry[] = [
 
 const IMPLEMENTED_DESKTOP_IDS = new Set(["gmail", "google_calendar", "google_drive", "telegram", "slack", "github", "discord", "notion", "microsoft-outlook", "todoist", "airtable", "spotify"]);
 
-/** Provider lane with the most tools wins (tie: native, then composio, then nango). */
+/**
+ * Provider lane for mobile connect/execute. Hosted lanes (Composio, Nango) are
+ * always preferred over the app's native OAuth lane so a link never starts the
+ * unverified native Google project; native is only chosen when no hosted lane
+ * exists. Inside the hosted set the lane with the most tools wins, ties go to
+ * Composio, then Nango.
+ */
 export function pickChosenProvider(toolsByProvider: Record<string, number>, order: string[] = []): string {
-  const rank: Record<string, number> = { native: 3, composio: 2, nango: 1 };
-  const lanes = order.length > 0 ? order : Object.keys(toolsByProvider);
+  const rank: Record<string, number> = { composio: 3, nango: 2, native: 1 };
+  const all = order.length > 0 ? order : Object.keys(toolsByProvider);
+  const hosted = all.filter((lane) => lane !== "native");
+  const lanes = hosted.length > 0 ? hosted : all;
   return [...lanes].sort((a, b) => {
     const diff = (toolsByProvider[b] ?? 0) - (toolsByProvider[a] ?? 0);
     if (diff !== 0) return diff;

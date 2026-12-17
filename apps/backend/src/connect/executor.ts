@@ -20,6 +20,7 @@ import { CATALOG_ACTIONS, allManifests, type ConnectorManifest } from "./manifes
 import { getProvider, type ConnectProviderDef } from "./providers.js";
 import { audit, findConnection, forceRefresh, getConnectionForUser, ProviderError, validAccessToken } from "./service.js";
 import { mirrorExecutedLog } from "./supabaseMirror.js";
+import { resolveHostedCall, runHostedCall } from "./hostedExecute.js";
 
 export type NormalizedErrorCode =
   | "AUTH_EXPIRED" | "AUTH_INVALID" | "PERMISSION_DENIED" | "RESOURCE_NOT_FOUND"
@@ -380,7 +381,57 @@ export async function executeAction(req: ExecuteRequest): Promise<ExecuteRespons
   }
 
   const conn = findConnection(req.userId, providerId, req.connectionId);
-  if (!conn) return fail("NOT_CONNECTED", `${providerId} is not connected for this account`);
+  if (!conn) {
+    // Hosted lanes (Composio) keep their account in the provider, not in
+    // connect_connections. Fall back to hosted execution before reporting
+    // NOT_CONNECTED so connected apps actually run.
+    const resolution = await resolveHostedCall({ userId: req.userId, appId: providerId, actionId: bareActionId, input: req.input ?? {} });
+    if (resolution.error) return fail(resolution.error.code, resolution.error.message, { providerStatus: resolution.error.providerStatus });
+    if (resolution.call) {
+      const hosted = await runHostedCall({ userId: req.userId, call: resolution.call });
+      const latencyMs = Date.now() - started;
+      const hostedConnId = `hosted:${hosted.lane}:${hosted.accountId}`;
+      const hostedResponse: ExecuteResponse = {
+        success: hosted.success,
+        execution_id: executionId,
+        status: hosted.success ? "completed" : "failed",
+        app_id: providerId,
+        action_id: bareActionId,
+        connection_id: hostedConnId,
+        result: hosted.success ? hosted.result : null,
+        error: hosted.success
+          ? null
+          : {
+              code: hosted.error?.code ?? "PROVIDER_UNAVAILABLE",
+              message: hosted.error?.message ?? "The connected app did not complete the action",
+              providerStatus: hosted.error?.providerStatus,
+            },
+        attempts: 1,
+        latencyMs,
+      };
+      recordJob({
+        id: executionId,
+        userId: req.userId,
+        connectionId: hostedConnId,
+        provider: providerId,
+        actionId: bareActionId,
+        idempotencyKey: req.idempotencyKey,
+        status: hosted.success ? "completed" : "failed",
+        input: redactInput(req.input ?? {}, []),
+        result: hosted.success ? hostedResponse : undefined,
+        errorKind: hostedResponse.error?.code ?? "",
+        error: hostedResponse.error?.message ?? "",
+        attempts: 1,
+        latencyMs,
+        finishedAt: now(),
+      });
+      recordLog({ executionId, userId: req.userId, provider: providerId, actionId: bareActionId, statusCode: hosted.error?.providerStatus, errorKind: hostedResponse.error?.code ?? "", latencyMs });
+      audit(req.userId, providerId, hostedConnId, hosted.success ? "execution.completed" : "execution.failed", `${bareActionId} hosted ${hosted.slug}`);
+      void mirrorExecutedLog({ userId: req.userId, provider: providerId, actionId: bareActionId, statusCode: hosted.error?.providerStatus ?? 0, errorKind: hostedResponse.error?.code ?? "", latencyMs });
+      return hostedResponse;
+    }
+    return fail("NOT_CONNECTED", `${providerId} is not connected for this account`);
+  }
 
   const input = req.input ?? {};
   const schemaErrors = validateAgainstSchema((action.input_schema as Record<string, unknown>) ?? {}, input);

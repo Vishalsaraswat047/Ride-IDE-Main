@@ -10,6 +10,7 @@ import { CATALOG_ACTIONS } from "../connect/manifests.js";
 import { newTaskId } from "../slash/slashDb.js";
 import { decideApproval, readApproval, requestApproval, APPROVAL_TTL } from "../slash/slashTaskOutputs.js";
 import { ringCloudMirrorTask } from "./ringCloud.js";
+import { languagePhrase, type LanguageContext } from "./language.js";
 
 export interface ToolCall {
   appId: string;
@@ -19,15 +20,25 @@ export interface ToolCall {
 export interface Source { title: string; url: string }
 interface Plan {
   tool: ToolCall | null;
+  tools?: ToolCall[];
   reply: string;
   sources: Source[];
   needsTool: boolean;
+  language?: LanguageContext;
 }
 export interface Progress {
   originalRequest: string;
   threadId: string;
   timeline: Array<{ status: string; at: number }>;
   verified: boolean;
+  /** Device locale/time zone sent with the request (defaults to India/IST). */
+  locale?: { timeZone?: string; locale?: string; country?: string };
+  /** Language context for the request (also used for notification text). */
+  language?: LanguageContext;
+  /** Ordered steps for a multi-app request (single-tool jobs stay as one step). */
+  plan?: ToolCall[];
+  stepIndex?: number;
+  receipts?: Array<{ appId: string; actionId: string; summary: string }>;
   appId?: string;
   actionId?: string;
   args?: Record<string, unknown>;
@@ -45,9 +56,17 @@ interface Job extends Identity {
   progress: Progress;
 }
 interface Events {
-  plan: (userId: string, threadId: string, text: string) => Promise<Plan>;
+  plan: (
+    userId: string,
+    threadId: string,
+    text: string,
+    locale?: { timeZone?: string; locale?: string; country?: string },
+    language?: LanguageContext,
+  ) => Promise<Plan>;
+  /** Rewrite a result into the user's language (falls back to the English text). */
+  localize: (userId: string, language: LanguageContext | undefined, english: string, hint: string) => Promise<string>;
   update: (userId: string, deviceId: string, msg: Record<string, unknown>) => void;
-  notify: (userId: string, deviceId: string, n: { taskId: string; title: string; body: string; kind: string }) => void;
+  notify: (userId: string, deviceId: string, n: { taskId: string; title: string; body: string; kind: string; type?: string }) => void;
   thread: (userId: string, deviceId: string, threadId: string, title: string, msgs: Array<{ role: string; text: string }>) => void;
 }
 
@@ -79,6 +98,42 @@ function inTransaction<T>(run: () => T): T {
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const actionLabel = (tool: ToolCall) =>
   CATALOG_ACTIONS[tool.appId]?.actions.find(a => a.id === tool.actionId)?.name ?? tool.actionId.replaceAll("_", " ");
+
+/** True when an answer-only result is actually a follow-up question to the user. */
+function looksLikeQuestion(text?: string): boolean {
+  const s = (text ?? "").trim();
+  if (!s || s.length > 600) return false;
+  const first = s.split(/\n+/)[0]?.trim() || s;
+  if (!/\?["')\]]?$/.test(s) && !/\?["')\]]?$/.test(first)) return false;
+  return !/(confirmed:|has been sent|was sent|successfully|order placed|booked|scheduled)/i.test(s);
+}
+
+/** Structured notification type the app's card engine renders. */
+function notificationTypeFor(appId: string, actionId: string, pending: boolean): string {
+  const app = appId.toLowerCase();
+  const act = actionId.toLowerCase();
+  if (/gmail|whatsapp|slack|telegram|discord|outlook|microsoft_graph/.test(app)
+    || /send_message|send_mail|send_email|post_message|create_draft|reply/.test(act)) {
+    return pending ? "message_approval" : "message_sent";
+  }
+  if (/google_calendar|calendar|calendly/.test(app) || /event/.test(act)) {
+    return pending ? "calendar_approval" : "calendar_event";
+  }
+  if (/stripe|paypal|quickbooks|xero|square|razorpay|wise/.test(app)
+    || /pay|payment|invoice|transfer|refund/.test(act)) {
+    return pending ? "payment_approval" : "payment_sent";
+  }
+  if (/shopify|amazon|walmart|ebay/.test(app) || /order|purchase|checkout|buy/.test(act)) {
+    return pending ? "purchase_approval" : "order_placed";
+  }
+  if (/airbnb|booking|expedia|hotel|flight|travel|uber|lyft/.test(app)) {
+    return pending ? "travel_approval" : "travel_booked";
+  }
+  if (/docs|sheets|drive|notion|dropbox|box/.test(app) || /document|file|spreadsheet/.test(act)) {
+    return "document_ready";
+  }
+  return pending ? "approval_required" : "task_completed";
+}
 const appLabel = (id: string) => ({"gmail":"Gmail","google_calendar":"Google Calendar","google_drive":"Google Drive",
   "google_sheets":"Google Sheets","github":"GitHub","microsoft-outlook":"Outlook"} as Record<string, string>)[id]
   ?? id.charAt(0).toUpperCase() + id.slice(1).replaceAll("_", " ");
@@ -140,9 +195,12 @@ function isConfirmed(tool: ToolCall, result: ExecuteResponse): boolean {
   if (!result.success || result.result == null) return false;
   const data = result.result as Record<string, unknown>;
   if (data.ok === false || data.error || data.success === false || data._truncated === true) return false;
-  if (tool.appId === "gmail" && tool.actionId === "send_message") return !!data.id;
+  if (tool.appId === "gmail" && tool.actionId === "send_message") {
+    return !!(data.id || data.messageId || data.message_id || data.threadId);
+  }
   if (tool.appId === "google_calendar" && /^(create|update)_event$/.test(tool.actionId)) {
-    return !!data.id && data.status !== "cancelled";
+    const id = data.id ?? data.eventId ?? data.event_id ?? data.htmlLink;
+    return !!id && data.status !== "cancelled";
   }
   if (tool.appId === "slack" && tool.actionId === "post_message") return data.ok === true && !!data.ts;
   if (tool.appId === "telegram" && tool.actionId === "send_message") {
@@ -174,13 +232,13 @@ export function createRingJobs(events: Events) {
       .run(phase, phase === "waiting_for_approval" ? progress.expiresAt! : stamp + LEASE, id, userId);
   }
 
-  function announce(job: Job, kind?: string, title?: string) {
+  function announce(job: Job, kind?: string, title?: string, type?: string) {
     const { userId, deviceId, id } = job;
     const { task, threadId, replyText } = response(job);
     void ringCloudMirrorTask(userId, id);
     events.update(userId, "", { type: "task.update", taskId: id, title: task.title, threadId, status: task.status, at: task.updatedAt });
     if (!kind || !title) return;
-    events.notify(userId, deviceId, { kind, title, body: replyText, taskId: id });
+    events.notify(userId, deviceId, { kind, title, body: replyText, taskId: id, type });
     const messages = [{ role: "assistant", text: replyText }];
     if (!job.progress.decision) messages.unshift({ role: "user", text: job.progress.originalRequest });
     events.thread(userId, deviceId, job.progress.threadId, task.title, messages);
@@ -190,27 +248,106 @@ export function createRingJobs(events: Events) {
     job.progress.errorCode = code;
     job.progress.verified = false;
     inTransaction(() => save(job, "done", "failed", "", message));
-    announce(job, "task_failed", "Task needs attention");
+    announce(job, "task_failed", languagePhrase(job.progress.language, "task_failed"), "task_failed");
   }
 
-  function complete(job: Job, tool: ToolCall, receipt: ExecuteResponse) {
-    job.progress.executionId = receipt.execution_id;
-    if (!receipt.success) {
-      const code = receipt.error?.code ?? "UNVERIFIED";
-      const app = appLabel(tool.appId);
-      const message = code === "NOT_CONNECTED" ? "Connect " + app + " to continue."
-        : code.startsWith("AUTH_") ? "Reconnect " + app + " to continue."
-        : code === "VALIDATION_ERROR" ? "Check the details in your request and try again."
-        : "Your action could not be confirmed by " + app + ". Check the app before trying again.";
-      return fail(job, message, code);
-    }
+  function stepFailure(job: Job, tool: ToolCall, receipt: ExecuteResponse, index: number, total: number) {
+    const code = receipt.error?.code ?? "UNVERIFIED";
+    const app = appLabel(tool.appId);
+    const message = code === "NOT_CONNECTED" ? "Connect " + app + " to continue."
+      : code.startsWith("AUTH_") ? "Reconnect " + app + " to continue."
+      : code === "VALIDATION_ERROR" ? "Check the details in your request and try again."
+      : total > 1 ? "Step " + (index + 1) + " of " + total + " could not be confirmed by " + app + ". Check the app before trying again."
+      : "Your action could not be confirmed by " + app + ". Check the app before trying again.";
+    return fail(job, message, code);
+  }
+
+  function stepKey(job: Job, index: number) {
+    return (job.progress.plan?.length ?? 0) > 1 ? "ring:" + job.id + ":step" + index : "ring:" + job.id;
+  }
+
+  async function complete(job: Job, tool: ToolCall, receipt: ExecuteResponse): Promise<void> {
+    const p = job.progress;
+    const plan = p.plan ?? [];
+    const index = p.stepIndex ?? 0;
+    p.executionId = receipt.execution_id;
+    if (!receipt.success) return stepFailure(job, tool, receipt, index, plan.length);
     inTransaction(() => save(job, "verifying", "running"));
     if (!isConfirmed(tool, receipt)) return fail(job, "The app did not confirm the result. Check it before retrying.", "UNVERIFIED");
-    job.progress.result = safeReceipt(receipt.result);
-    job.progress.verified = true;
-    const summary = appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + ".";
+    p.result = safeReceipt(receipt.result);
+    p.verified = true;
+    const english = appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + ".";
+    const hint = `${appLabel(tool.appId)} completed "${actionLabel(tool)}" for the user.`;
+    const summary = await events.localize(job.userId, p.language, english, hint).catch(() => english);
+    if (plan.length > 1) {
+      p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId, summary }];
+      p.stepIndex = index + 1;
+      p.timeline.push({ status: `step ${p.stepIndex} done`, at: now() });
+      inTransaction(() => save(job, "executing", "running", summary));
+      announce(job);
+      return advance(job);
+    }
     inTransaction(() => save(job, "done", "completed", summary));
-    announce(job, "task_completed", "Task completed");
+    announce(job, "task_completed", languagePhrase(p.language, "task_completed"),
+      notificationTypeFor(tool.appId, tool.actionId, false));
+  }
+
+  /**
+   * Drive an ordered plan across one or more apps. Read-only steps run
+   * immediately; each write step pauses for its own explicit approval, then
+   * the plan resumes at the next step.
+   */
+  async function advance(job: Job): Promise<void> {
+    const p = job.progress;
+    const plan = p.plan ?? [];
+    while ((p.stepIndex ?? 0) < plan.length) {
+      const index = p.stepIndex ?? 0;
+      const tool = plan[index]!;
+      const action = CATALOG_ACTIONS[tool.appId]?.actions.find(a => a.id === tool.actionId);
+      if (!action) return fail(job, "This action isn’t available yet.", "UNSUPPORTED_ACTION");
+      if (action.method !== "GET") {
+        const lead = plan.length > 1 ? `Step ${index + 1} of ${plan.length}: ` : "";
+        const english = lead + "Review " + actionLabel(tool).toLowerCase() + " in " + appLabel(tool.appId) + ". Nothing has run yet.";
+        const body = await events.localize(job.userId, p.language, english,
+          `${appLabel(tool.appId)} wants to run "${actionLabel(tool)}". Ask the user to approve or reject it in the app.`,
+        ).catch(() => english);
+        inTransaction(() => {
+          const approval = requestApproval(job.userId, job.id, {
+            action: tool.actionId, target: tool.appId + "." + tool.actionId, scope: hash(tool.args),
+          });
+          Object.assign(p, { appId: tool.appId, actionId: tool.actionId, args: tool.args,
+            approvalId: approval.id, expiresAt: approval.requestedAt + APPROVAL_TTL });
+          save(job, "waiting_for_approval", "waiting_for_approval", body);
+        });
+        const title = languagePhrase(p.language, "approval_required");
+        return announce(job, "approval_required",
+          plan.length > 1 ? `${title} · ${index + 1}/${plan.length}` : title,
+          notificationTypeFor(tool.appId, tool.actionId, true));
+      }
+      inTransaction(() => save(job, "reading", "running",
+        plan.length > 1 ? `Reading from ${appLabel(tool.appId)} (step ${index + 1} of ${plan.length})…` : ""));
+      const receipt = await executeAction({
+        userId: job.userId, appId: tool.appId, actionId: tool.actionId, input: tool.args, approved: false,
+        idempotencyKey: "ring:" + job.id + ":step" + index,
+      });
+      if (!receipt.success) return stepFailure(job, tool, receipt, index, plan.length);
+      p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId,
+        summary: appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." }];
+      p.stepIndex = index + 1;
+      p.timeline.push({ status: `step ${p.stepIndex} done`, at: now() });
+      inTransaction(() => save(job, "reading", "running"));
+    }
+    const receipts = p.receipts ?? [];
+    p.verified = receipts.length > 0;
+    const english = receipts.length ? receipts.map(r => r.summary).join(" ") : "Done.";
+    const summary = await events.localize(job.userId, p.language, english,
+      `${receipts.length || plan.length} steps were completed across the user's connected apps.`,
+    ).catch(() => english);
+    inTransaction(() => save(job, "done", "completed", summary));
+    const lastTool = plan[plan.length - 1];
+    announce(job, "task_completed",
+      languagePhrase(p.language, plan.length > 1 ? "all_steps" : "task_completed"),
+      plan.length > 1 ? "task_completed" : lastTool ? notificationTypeFor(lastTool.appId, lastTool.actionId, false) : "task_completed");
   }
 
   async function dispatch(job: Job, tool: ToolCall, approved: boolean) {
@@ -218,50 +355,57 @@ export function createRingJobs(events: Events) {
     if (!input) return fail(job, "Include the recipient’s email address and message.", "VALIDATION_ERROR");
     const result = await executeAction({
       userId: job.userId, appId: tool.appId, actionId: tool.actionId, input, approved,
-      idempotencyKey: "ring:" + job.id,
+      idempotencyKey: stepKey(job, job.progress.stepIndex ?? 0),
     });
-    complete(job, tool, result);
+    return complete(job, tool, result);
   }
 
   async function run(job: Job) {
     const p = job.progress;
     try {
-      const plan = await events.plan(job.userId, p.threadId, p.originalRequest);
+      const plan = await events.plan(job.userId, p.threadId, p.originalRequest, p.locale, p.language);
+      if (plan.language) p.language = plan.language;
       p.sources = plan.sources;
       p.timeline.push({ status: "planned", at: now() });
-      const tool = plan.tool;
-      if (!tool) {
+      const planned: ToolCall[] = (plan.tools && plan.tools.length ? plan.tools : plan.tool ? [plan.tool] : []).slice(0, 6);
+      if (!planned.length) {
         if (plan.needsTool) {
           return fail(job, "I couldn’t find a supported action for this request. Nothing was sent or changed.", "UNSUPPORTED_ACTION");
         }
+        const question = looksLikeQuestion(plan.reply);
         inTransaction(() => save(job, "done", "completed", plan.reply));
-        return announce(job, "task_completed", "Answer ready");
+        return announce(
+          job,
+          "task_completed",
+          languagePhrase(p.language, question ? "question" : "answer_ready"),
+          question ? "clarification" : "task_completed",
+        );
       }
-      const action = CATALOG_ACTIONS[tool.appId]?.actions.find(a => a.id === tool.actionId);
-      if (!action) return fail(job, "This action isn’t available yet.", "UNSUPPORTED_ACTION");
-      // Only store and dispatch an action the user can actually review.
-      const args = redactSecrets(tool.args) as Record<string, unknown>;
-      if (JSON.stringify(args) !== JSON.stringify(tool.args) || JSON.stringify(args).length > 16_000) {
-        return fail(job, "Remove credentials or sensitive account details from your request.", "VALIDATION_ERROR");
+      // Validate every step before anything runs.
+      const steps: ToolCall[] = [];
+      for (const candidate of planned) {
+        const action = CATALOG_ACTIONS[candidate.appId]?.actions.find(a => a.id === candidate.actionId);
+        if (!action) return fail(job, "This action isn’t available yet.", "UNSUPPORTED_ACTION");
+        // Only store and dispatch an action the user can actually review.
+        const args = redactSecrets(candidate.args) as Record<string, unknown>;
+        if (JSON.stringify(args) !== JSON.stringify(candidate.args) || JSON.stringify(args).length > 16_000) {
+          return fail(job, "Remove credentials or sensitive account details from your request.", "VALIDATION_ERROR");
+        }
+        if (candidate.appId === "gmail" && candidate.actionId === "send_message" && !gmailInput(args)) {
+          return fail(job, "Include the recipient’s email address and message.", "VALIDATION_ERROR");
+        }
+        steps.push({ appId: candidate.appId, actionId: candidate.actionId, args });
       }
-      Object.assign(p, { appId: tool.appId, actionId: tool.actionId, args });
-      if (tool.appId === "gmail" && tool.actionId === "send_message" && !gmailInput(args)) {
-        return fail(job, "Include the recipient’s email address and message.", "VALIDATION_ERROR");
-      }
-      if (action.method !== "GET") {
-        inTransaction(() => {
-          const approval = requestApproval(job.userId, job.id, {
-            action: tool.actionId, target: tool.appId + "." + tool.actionId, scope: hash(args),
-          });
-          p.approvalId = approval.id;
-          p.expiresAt = approval.requestedAt + APPROVAL_TTL;
-          save(job, "waiting_for_approval", "waiting_for_approval",
-            "Review " + actionLabel(tool).toLowerCase() + " in " + appLabel(tool.appId) + ". Nothing has run yet.");
-        });
-        return announce(job, "approval_required", "Approval required");
-      }
-      inTransaction(() => save(job, "reading", "running"));
-      await dispatch(job, tool, false);
+      p.plan = steps;
+      p.stepIndex = 0;
+      p.receipts = [];
+      p.appId = steps[0]!.appId;
+      p.actionId = steps[0]!.actionId;
+      p.args = steps[0]!.args;
+      inTransaction(() => save(job, "executing", "running",
+        steps.length > 1 ? `Working across ${new Set(steps.map(s => appLabel(s.appId))).size === 1 ? appLabel(steps[0]!.appId) : new Set(steps.map(s => appLabel(s.appId))).size + " apps"} · ${steps.length} steps…` : ""));
+      announce(job);
+      await advance(job);
     } catch {
       if (readJob(job.userId, job.id)?.phase !== "done") {
         fail(job, "OpenSlash couldn’t finish this request. Please try again.", "REQUEST_FAILED");
@@ -272,6 +416,15 @@ export function createRingJobs(events: Events) {
   async function command(auth: Identity, body: Record<string, unknown>, reply: FastifyReply) {
     const text = String(body.transcript ?? "").trim();
     if (!text || text.length > 4000) return reply.code(400).send({ error: "Use a request of 1–4000 characters." });
+    const localeText = (v: unknown, max: number) => {
+      const s = typeof v === "string" ? v.trim() : "";
+      return s && s.length <= max ? s : undefined;
+    };
+    const locale = {
+      timeZone: localeText(body.timeZone, 64),
+      locale: localeText(body.locale, 35),
+      country: localeText(body.country, 2),
+    };
     const key = String(body.idempotencyKey ?? "").trim() || genId("req");
     const thread = String(body.threadId ?? body.conversationId ?? "").trim();
     if (key.length > 200 || thread.length > 100) return reply.code(400).send({ error: "Request or thread id too long." });
@@ -291,8 +444,14 @@ export function createRingJobs(events: Events) {
       const title = safeText.slice(0, 500);
       if (!owner) db.prepare(`INSERT INTO slash_threads (thread_id,user_id,device_id,title,created_at,updated_at)
         VALUES (?,?,?,?,?,?)`).run(threadId,auth.userId,auth.deviceId,title.slice(0,160),stamp,stamp);
+      const rawLanguage = body.languageContext;
+      const language = rawLanguage && typeof rawLanguage === "object" && !Array.isArray(rawLanguage)
+        ? (rawLanguage as LanguageContext)
+        : undefined;
       const job: Job = { ...auth, id: newTaskId(), progress: {
         originalRequest: safeText, threadId, timeline: [{ status: "received", at: stamp }], verified: false,
+        ...(locale.timeZone || locale.locale || locale.country ? { locale } : {}),
+        ...(language ? { language } : {}),
       } };
       db.prepare(`INSERT INTO slash_tasks (task_id,user_id,origin_device,destination,title,status,created_at,updated_at)
         VALUES (?,?,?,'cloud',?,'queued',?,?)`).run(job.id,auth.userId,auth.deviceId,title,stamp,stamp);
@@ -347,7 +506,9 @@ export function createRingJobs(events: Events) {
       }
     } else {
       const denied = decision.decision === "denied";
-      announce(job, denied ? "task_cancelled" : "task_failed", denied ? "Task cancelled" : "Approval unavailable");
+      announce(job, denied ? "task_cancelled" : "task_failed",
+        languagePhrase(job.progress.language, denied ? "task_cancelled" : "task_failed"),
+        denied ? "task_cancelled" : "task_failed");
       if (!denied) return reply.code(decision.stale ? 409 : 403).send({ ...response(job), granted: false, error: decision.reason });
     }
     return { ...response(job), ok: true, granted: decision.granted, result: job.progress.result };
@@ -362,6 +523,7 @@ export function createRingJobs(events: Events) {
       if (!claim.changes) continue;
       const job = jobFrom(readJob(String(row.user_id), String(row.task_id))!);
       if (row.phase === "planning" || row.phase === "queued") { await run(job); continue; }
+      if (row.phase === "executing") { await advance(job); continue; }
       const p = job.progress;
       if (row.phase === "waiting_for_approval") {
         p.decision = "expired";
@@ -373,9 +535,9 @@ export function createRingJobs(events: Events) {
       }
       const tool = { appId:p.appId!, actionId:p.actionId!, args:p.args! };
       const saved = db.prepare("SELECT result FROM connect_execution_jobs WHERE user_id=? AND idempotency_key=? AND status='completed'")
-        .get(job.userId, "ring:" + job.id) as Row | undefined;
+        .get(job.userId, stepKey(job, p.stepIndex ?? 0)) as Row | undefined;
       const receipt = parse(saved?.result, null) as ExecuteResponse | null;
-      if (receipt) complete(job, tool, receipt);
+      if (receipt) await complete(job, tool, receipt);
       else if (row.phase === "reading") await dispatch(job, tool, false);
       else fail(job, "The app did not confirm this action before disconnecting. Check the app before retrying.", "UNVERIFIED");
     }
