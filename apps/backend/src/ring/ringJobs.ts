@@ -220,6 +220,15 @@ function safeReceipt(value: unknown) {
 }
 
 const LEASE = 240_000;
+/** Short spoken approvals / rejections (multilingual, Hinglish included). */
+function approvalIntent(text: string): boolean | null {
+  const t = text.toLowerCase().replace(/['’]/g, "").replace(/[.!?,;:]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!t || t.split(" ").length > 6) return null;
+  if (/^(yes|yeah|yep|yup|ok|okay|approve|approved|confirm|confirmed|allow|allowed|do it|go ahead|go for it|proceed|send it|buy it|book it|place order|place the order|yes please|yes approve|approve it|confirm it|haan|han|ha|haan ji|ji haan|ha ji|kar do|karo|kardo|theek hai|thik hai|bilkul|chalega|हाँ|हां|ठीक है|कर दो|जी हां|जी हाँ)$/.test(t)) return true;
+  if (/^(no|nope|nah|reject|reject it|deny|denied|cancel|cancel it|stop|abort|dont|do not|not now|no thanks|no thank you|nahi|nahin|na|mat karo|ruko|नहीं|ना|रद्द|रद्द करो|मत करो)$/.test(t)) return false;
+  return null;
+}
+
 export function createRingJobs(events: Events) {
   function save(job: Job, phase: string, status: string, summary = "", error = "") {
     const { id, userId, progress } = job;
@@ -416,6 +425,29 @@ export function createRingJobs(events: Events) {
   async function command(auth: Identity, body: Record<string, unknown>, reply: FastifyReply) {
     const text = String(body.transcript ?? "").trim();
     if (!text || text.length > 4000) return reply.code(400).send({ error: "Use a request of 1–4000 characters." });
+    // Voice approvals from the ring: a short approve / reject phrase resolves
+    // the user's pending approval instead of starting a new plan.
+    const voiceDecision = approvalIntent(text);
+    if (voiceDecision !== null) {
+      const pending = db.prepare(
+        `SELECT a.task_id, a.id, a.action_id, a.target
+           FROM slash_task_approvals a
+           JOIN slash_ring_jobs j ON j.task_id = a.task_id AND j.user_id = a.user_id
+          WHERE a.user_id = ? AND a.decision = 'pending' AND j.phase = 'waiting_for_approval'
+          ORDER BY a.requested_at DESC LIMIT 10`,
+      ).all(auth.userId) as Row[];
+      if (pending.length) {
+        const spoke = text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+        const match = pending.find((row) => {
+          const hay = `${String(row.action_id ?? "")} ${String(row.target ?? "")}`.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+          return hay.split(" ").filter(Boolean).some((word) => word.length > 3 && spoke.includes(word));
+        });
+        const chosen = match ?? (pending.length === 1 ? pending[0] : null);
+        if (chosen) {
+          return decide(auth, String(chosen.task_id), { allow: voiceDecision, approvalId: String(chosen.id) }, reply);
+        }
+      }
+    }
     const localeText = (v: unknown, max: number) => {
       const s = typeof v === "string" ? v.trim() : "";
       return s && s.length <= max ? s : undefined;
