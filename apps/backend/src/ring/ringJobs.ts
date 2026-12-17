@@ -400,14 +400,15 @@ export function createRingJobs(events: Events) {
       p.timeline.push({ status: "planned", at: now() });
       const planned: ToolCall[] = (plan.tools && plan.tools.length ? plan.tools : plan.tool ? [plan.tool] : []).slice(0, 6);
       if (!planned.length) {
-        if (plan.needsTool) {
-          return fail(job, "I couldn’t find a supported action for this request. Nothing was sent or changed.", "UNSUPPORTED_ACTION");
-        }
-        const question = looksLikeQuestion(plan.reply);
-        inTransaction(() => save(job, "done", "completed", plan.reply));
+        // No tool was proposed. If the Brain asked a clarifying question (or
+        // gave a normal answer), deliver it as a card — never a hard failure.
+        const reply = String(plan.reply ?? "").trim()
+          || "I need a bit more detail before I can do that. Could you say it another way?";
+        const question = looksLikeQuestion(reply);
+        inTransaction(() => save(job, "done", "completed", reply));
         return announce(
           job,
-          "task_completed",
+          question ? "clarification" : "task_completed",
           languagePhrase(p.language, question ? "question" : "answer_ready"),
           question ? "clarification" : "task_completed",
         );

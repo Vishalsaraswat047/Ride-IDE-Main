@@ -624,6 +624,7 @@ async function brainTurn(
     "For gmail.send_message use {to: email address, subject: text, body: plain text}. Never generate MIME or raw data.",
     "For google_calendar.create_event use {summary, start:{dateTime}, end:{dateTime}} with the user's local UTC offset from the user context below (for example 2026-12-18T10:00:00+05:30). Never ask the user for their time zone - it is already known.",
     "Attendees are optional for calendar events. If the user names a person but gives no email address, create the calendar event without attendees — never block the request by asking for an email address. Default a meeting to one hour when no end time is given.",
+    "For a meeting request that has a date/time but no topic, create the event with a simple title like \"Meeting\" (or \"Meeting with <name>\"). Do not ask what the meeting is about; only ask a question when a required value is truly missing (for example, a recipient email for sending a message).",
     "Never ask the user for their time zone. If a place genuinely matters and is unknown, ask for the country or city only.",
     "Answer general questions (prices, scores, news, meanings, facts, calculations, advice) yourself with your intelligence. For anything that changes over time or must be current, rely on the LIVE WEB RESULTS below and state the figure and source; if the results are missing or unclear, say plainly that you could not verify it instead of guessing.",
     "Do the whole request with the connected apps: include every needed step in order, starting with a read step when a later step depends on its result.",
@@ -673,18 +674,47 @@ async function brainTurn(
     const parseTool = (rawTool: unknown): ToolCall | null => {
       const t = rawTool as Record<string, unknown> | null | undefined;
       if (!t || typeof t !== "object" || Array.isArray(t)) return null;
-      let appId = String(t.appId ?? "").trim();
-      let actionId = String(t.actionId ?? "").trim();
+      let appId = String(t.appId ?? t.app ?? "").trim();
+      let actionId = String(t.actionId ?? t.action ?? "").trim();
+      if (appId.includes(".") && !actionId) {
+        const parts = appId.split(".");
+        appId = parts[0] ?? "";
+        actionId = parts.slice(1).join(".");
+      }
       if (actionId.includes(".")) {
         const [head, ...rest] = actionId.split(".");
         if (!appId && head) appId = head;
         if (actionId.startsWith(`${appId}.`)) actionId = actionId.slice(appId.length + 1);
       }
+      const appAlias: Record<string, string> = {
+        googlecalendar: "google_calendar", calendar: "google_calendar", "google-calendar": "google_calendar",
+        googlemail: "gmail", email: "gmail",
+        googledrive: "google_drive", drive: "google_drive",
+        googlesheets: "google_sheets", sheets: "google_sheets", spreadsheet: "google_sheets",
+      };
+      const actionAlias: Record<string, string> = {
+        schedule_event: "create_event", add_event: "create_event", new_event: "create_event",
+        send_email: "send_message", email: "send_message", send: "send_message",
+        post_message: "post_message", list_calendar: "list_calendars", get_events: "list_events",
+        list_events: "list_events", events_list: "list_events",
+      };
+      const normApp = appId.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+      const normAction = actionId.toLowerCase().replace(/[^a-z0-9_]/g, "");
+      if (!valid.has(`${normApp}.${normAction}`)) {
+        if (appAlias[normApp]) appId = appAlias[normApp];
+        if (actionAlias[normAction]) actionId = actionAlias[normAction];
+        if (!appAlias[normApp] && !actionAlias[normAction]) {
+          appId = normApp;
+          actionId = normAction;
+        }
+      }
       const args =
         t.args && typeof t.args === "object" && !Array.isArray(t.args)
           ? (t.args as Record<string, unknown>)
           : {};
-      if (!appId || !actionId || !valid.has(appId + "." + actionId)) throw new Error("unknown_action");
+      // Ignore an unknown/unsupported action instead of failing the whole
+      // planning call: the reply is still shown to the user.
+      if (!appId || !actionId || !valid.has(appId + "." + actionId)) return null;
       // Local date-times in calendar events always carry the user's real offset.
       if (appId === "google_calendar" && /^(create|update)_event$/.test(actionId)) {
         const offset = ctx?.offset || "+05:30";
