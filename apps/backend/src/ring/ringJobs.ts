@@ -400,12 +400,16 @@ export function createRingJobs(events: Events) {
       p.timeline.push({ status: "planned", at: now() });
       const planned: ToolCall[] = (plan.tools && plan.tools.length ? plan.tools : plan.tool ? [plan.tool] : []).slice(0, 6);
       if (!planned.length) {
-        // No tool was proposed. If the Brain asked a clarifying question (or
-        // gave a normal answer), deliver it as a card — never a hard failure.
-        const reply = String(plan.reply ?? "").trim()
-          || "I need a bit more detail before I can do that. Could you say it another way?";
-        const question = looksLikeQuestion(reply);
-        inTransaction(() => save(job, "done", "completed", reply));
+        const reply = String(plan.reply ?? "").trim();
+        // A reply that claims the action already happened is never accepted
+        // without a tool receipt. Clarifications / answers are delivered.
+        const claimsDone = /(i('ve| have)?\s+(sent|scheduled|booked|ordered|paid|created|deleted|posted|made|added)|has been (sent|scheduled|booked|ordered|paid|created|deleted|posted)|successfully (sent|scheduled|booked|ordered|paid|created|deleted|posted)|(is|was) (sent|scheduled|booked|ordered|paid|created|deleted|posted))/i.test(reply);
+        if (claimsDone || (plan.needsTool && !looksLikeQuestion(reply))) {
+          return fail(job, "I couldn’t confirm a supported action for this request. Nothing was sent or changed.", "UNSUPPORTED_ACTION");
+        }
+        const finalReply = reply || "I need a bit more detail before I can do that. Could you say it another way?";
+        const question = looksLikeQuestion(finalReply);
+        inTransaction(() => save(job, "done", "completed", finalReply));
         return announce(
           job,
           question ? "clarification" : "task_completed",
