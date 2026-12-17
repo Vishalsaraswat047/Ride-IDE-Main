@@ -403,13 +403,14 @@ const emailCache = new Map<string, string>();
 
 /** Resolve the verified email for a `supa:<uuid>` identity via Supabase admin. */
 export async function emailForConnectUser(userId: string): Promise<string> {
-  if (!userId.startsWith("supa:")) return "";
-  const cached = emailCache.get(userId);
+  const rawId = userId.startsWith("supa:") ? userId.slice(5) : userId;
+  if (!/^[0-9a-f-]{20,}$/i.test(rawId)) return "";
+  const cached = emailCache.get(rawId);
   if (cached) return cached;
   const base = String(process.env.SUPABASE_URL ?? "").trim().replace(/\/+$/, "");
   const service = String(process.env.SUPABASE_SERVICE_ROLE_KEY ?? "").trim();
-  const id = userId.slice(5);
-  if (!base || !service || !/^[0-9a-f-]{20,}$/i.test(id)) return "";
+  const id = rawId;
+  if (!base || !service) return "";
   try {
     const res = await fetch(`${base}/auth/v1/admin/users/${encodeURIComponent(id)}`, {
       headers: { apikey: service, Authorization: `Bearer ${service}`, Accept: "application/json" },
@@ -418,7 +419,7 @@ export async function emailForConnectUser(userId: string): Promise<string> {
     if (!res.ok) return "";
     const user = (await res.json().catch(() => ({}))) as { email?: string };
     const email = String(user.email ?? "").trim().toLowerCase();
-    if (email) emailCache.set(userId, email);
+    if (email) emailCache.set(rawId, email);
     return email;
   } catch {
     return "";
@@ -435,15 +436,22 @@ export interface ComposioAccount {
 
 /** Legacy identity aliases configured on the server (old local ids that
  * still own provider connections for a stable Supabase identity). */
-function connectUserAliases(userId: string): string[] {
+function identityCandidates(userId: string): string[] {
   const out = [userId];
+  if (userId.startsWith("supa:")) out.push(userId.slice(5));
+  else if (/^[0-9a-f-]{20,}$/i.test(userId)) out.push(`supa:${userId}`);
+  return out;
+}
+
+function connectUserAliases(userId: string): string[] {
+  const out = identityCandidates(userId);
   const raw = String(process.env.CONNECT_USER_ALIASES ?? "").trim();
   if (!raw) return out;
   for (const pair of raw.split(";")) {
     const eq = pair.indexOf("=");
     if (eq < 1) continue;
     const who = pair.slice(0, eq).trim();
-    if (who !== userId) continue;
+    if (!out.includes(who)) continue;
     for (const id of pair.slice(eq + 1).split(",")) {
       const clean = id.trim();
       if (clean && !out.includes(clean)) out.push(clean);

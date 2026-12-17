@@ -23,7 +23,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { createHmac } from "node:crypto";
 import { db, now, genId, type Row } from "../db.js";
 import { verifyToken, authLimiter, apiLimiter } from "../security.js";
-import { supabaseUserFromAccessToken } from "../supabase.js";
+import { supabaseUserFromAccessToken, supabaseUserIdByEmail } from "../supabase.js";
 import { encryptSecret, decryptSecret, makePkcePair, randomToken, redactSecrets, sha256Hex, timingSafeEqualStr, vaultReady } from "./crypto.js";
 import { getProvider, managedAvailable, managedClientCreds, providerSigningSecret, publicProviderCatalog, type ConnectProviderDef } from "./providers.js";
 import {
@@ -124,12 +124,18 @@ export async function resolveUser(req: FastifyRequest): Promise<ConnectUser | nu
   if (claims) {
     const row = db.prepare("SELECT id, email FROM users WHERE id = ?").get(claims.sub) as Row | undefined;
     if (row) return { userId: String(row.id), email: String(row.email ?? claims.email ?? "") };
-    return { userId: claims.sub, email: claims.email ?? "" };
+    const email = String(claims.email ?? "").trim().toLowerCase();
+    const supaId = email ? await supabaseUserIdByEmail(email).catch(() => null) : null;
+    return { userId: supaId ? `supa:${supaId}` : String(claims.sub), email };
   }
   const supa = await supabaseUserFromAccessToken(token).catch(() => null);
   if (supa) {
     const local = db.prepare("SELECT id FROM users WHERE email = ?").get(supa.email) as Row | undefined;
-    return { userId: local ? String(local.id) : `supa:${supa.id}`, email: supa.email, supabaseId: supa.id };
+    const localId = local ? String(local.id) : "";
+    // Prefer a deterministic Supabase-bound id so provider connections survive
+    // ephemeral database resets on redeploys.
+    const stable = localId.startsWith("supa:") ? localId : `supa:${supa.id}`;
+    return { userId: stable, email: supa.email, supabaseId: supa.id };
   }
   return null;
 }

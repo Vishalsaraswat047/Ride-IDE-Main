@@ -75,10 +75,11 @@ const STAGING_ROOT = process.env.RIDE_STAGING_ROOT ?? join(process.cwd(), "data"
 
 // Both the mobile app's Supabase session and the desktop's exchanged JWT
 // must map to the same local account. Never trust an unverified JWT payload.
-function userForCloudEmail(email: string): AuthUser {
+function userForCloudEmail(email: string, supabaseId?: string): AuthUser {
   const existing = db.prepare("SELECT * FROM users WHERE email = ?").get(email) as AuthUser | undefined;
+  const stableId = supabaseId && /^[0-9a-f-]{20,}$/i.test(supabaseId) ? `supa:${supabaseId}` : "";
   if (existing) return existing;
-  const id = genId("usr");
+  const id = stableId || genId("usr");
   const stamp = now();
   db.prepare(
     "INSERT INTO users (id, email, password_hash, display_name, role, created_at, updated_at) VALUES (?, ?, ?, ?, 'user', ?, ?)",
@@ -131,7 +132,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       }
       if (!req.user && /^\/api\/(slash|ring)\//.test(req.url) && token.split(".").length === 3) {
         const identity = await supabaseUserFromAccessToken(token).catch(() => null);
-        if (identity) req.user = userForCloudEmail(identity.email);
+        if (identity) req.user = userForCloudEmail(identity.email, identity.id);
       }
       
       // Also check admin session (for master panel)
@@ -300,7 +301,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     const identity = await supabaseUserFromAccessToken(accessToken).catch(() => null);
     if (!identity) return reply.code(401).send({ error: "Google sign-in could not be verified" });
 
-    const row = userForCloudEmail(identity.email);
+    const row = userForCloudEmail(identity.email, identity.id);
     audit(String(row.id), "auth.google", `email=${identity.email}`);
     // Supabase owns the cloud copy of who this user is. The mirror is best
     // effort: a cloud hiccup must not fail a sign-in that already succeeded.
