@@ -25,9 +25,13 @@ interface Plan {
   sources: Source[];
   needsTool: boolean;
   language?: LanguageContext;
+  /** English-normalized request used for planning and the task title. */
+  normalizedText?: string;
 }
 export interface Progress {
   originalRequest: string;
+  /** English-normalized request after translation / transcript cleanup. */
+  englishRequest?: string;
   threadId: string;
   timeline: Array<{ status: string; at: number }>;
   verified: boolean;
@@ -374,6 +378,11 @@ export function createRingJobs(events: Events) {
     try {
       const plan = await events.plan(job.userId, p.threadId, p.originalRequest, p.locale, p.language);
       if (plan.language) p.language = plan.language;
+      if (plan.normalizedText && plan.normalizedText !== p.originalRequest) {
+        p.englishRequest = plan.normalizedText;
+        db.prepare("UPDATE slash_tasks SET title = ? WHERE task_id = ? AND user_id = ?")
+          .run(plan.normalizedText.slice(0, 500), job.id, job.userId);
+      }
       p.sources = plan.sources;
       p.timeline.push({ status: "planned", at: now() });
       const planned: ToolCall[] = (plan.tools && plan.tools.length ? plan.tools : plan.tool ? [plan.tool] : []).slice(0, 6);

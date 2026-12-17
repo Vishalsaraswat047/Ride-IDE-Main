@@ -88,6 +88,99 @@ function openRouterKey(): string {
   return String(process.env.OPENROUTER_API_KEY ?? "").trim();
 }
 
+/** Ordered OpenRouter models: env model first, then fast free fallbacks.
+ *  A single free model can time out or rate-limit; the chain keeps ring tasks
+ *  working instead of failing the whole request. */
+function modelCandidates(): string[] {
+  const list = [
+    modelId(),
+    "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",
+    "z-ai/glm-5.3:free",
+    "nvidia/nemotron-3.5-lightning:free",
+  ].map((m) => m.trim()).filter(Boolean);
+  return [...new Set(list)];
+}
+
+async function openRouterComplete(
+  messages: Array<{ role: string; content: string }>,
+  opts: { json?: boolean; maxTokens?: number; temperature?: number; timeoutMs?: number } = {},
+): Promise<string> {
+  const key = openRouterKey();
+  if (!key) throw new Error("openrouter_not_configured");
+  let lastError = "openrouter_failed";
+  for (const model of modelCandidates()) {
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      max_tokens: opts.maxTokens ?? 900,
+      temperature: opts.temperature ?? 0.2,
+    };
+    if (opts.json) body.response_format = { type: "json_object" };
+    try {
+      const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 16_000),
+      });
+      if (!res.ok) {
+        lastError = `openrouter_http_${res.status}`;
+        continue;
+      }
+      const data = (await res.json().catch(() => ({}))) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const content = String(data.choices?.[0]?.message?.content ?? "").trim();
+      if (content) return content;
+      lastError = "openrouter_empty";
+    } catch (error) {
+      lastError = String((error as Error)?.message ?? "openrouter_error");
+    }
+  }
+  throw new Error(lastError);
+}
+
+function needsEnglishNormalization(text: string): boolean {
+  if (/[^\x00-\x7F]/.test(text)) return true;
+  return /\b(kar|karo|kardo|karna|kya|kyu|hai|hain|ka|ki|ke|ko|se|mujhe|mera|meri|ek|do|de|dena|bhej|bhejo|bhejna|lagao|banao|bana|banado|mil|meeting|kal|aaj|abhi|subah|shaam|raat|nahi|nahin|haan|ji|thik|theek|chahiye|wala|wali|mat|ruko|jaldi|sath|saath|ke liye)\b/i.test(text);
+}
+
+/** Translate / clean a noisy voice transcript from any language into clear
+ *  English for planning. Keeps names, dates, times, emails and numbers. */
+async function englishTranscript(transcript: string): Promise<string> {
+  if (!needsEnglishNormalization(transcript)) return transcript;
+  try {
+    const raw = await openRouterComplete(
+      [
+        {
+          role: "system",
+          content:
+            "You are a speech-to-English normalizer for a smart-ring voice assistant. " +
+            "Translate the user's transcript from ANY language or mixed language (Hindi, Hinglish, Marathi, Bengali, Tamil, Telugu, Gujarati, Urdu, Arabic, Spanish, French, etc.) into clear, natural English. " +
+            "Fix speech-to-text mistakes using context (for example, 'cal ki ek meeting' means a calendar meeting). " +
+            "Keep names, dates, times, durations, emails, phone numbers, amounts and app names exactly as spoken. " +
+            "Do not answer or execute the request. Do not add details the user did not say. " +
+            'Return ONLY JSON: {"english":"..."}',
+        },
+        { role: "user", content: transcript },
+      ],
+      { json: true, maxTokens: 220, temperature: 0.1, timeoutMs: 12_000 },
+    );
+    const start = raw.indexOf("{");
+    const end = raw.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      const parsed = JSON.parse(raw.slice(start, end + 1)) as { english?: string };
+      const english = String(parsed.english ?? "").trim();
+      if (english) return english.slice(0, 2000);
+    }
+  } catch {
+    /* fall back to the original transcript */
+  }
+  return transcript;
+}
+
 function elevenKey(): string {
   return String(process.env.ELEVENLABS_API_KEY ?? "").trim();
 }
@@ -559,27 +652,12 @@ async function brainTurn(
     { role: "user", content: transcript },
   ];
   const call = async (withJsonMode: boolean): Promise<{ reply: string; tool: ToolCall | null; tools: ToolCall[] }> => {
-    const body: Record<string, unknown> = {
-      model: modelId(),
-      messages,
-      max_tokens: 1200,
+    const raw = await openRouterComplete(messages, {
+      json: withJsonMode,
+      maxTokens: 1200,
       temperature: 0.2,
-    };
-    if (withJsonMode) body.response_format = { type: "json_object" };
-    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(45_000),
+      timeoutMs: 18_000,
     });
-    if (!res.ok) throw new Error(`openrouter_http_${res.status}`);
-    const data = (await res.json().catch(() => ({}))) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const raw = String(data.choices?.[0]?.message?.content ?? "");
     const start = raw.indexOf("{");
     const end = raw.lastIndexOf("}");
     if (start < 0 || end <= start) throw new Error("brain_unparseable_response");
@@ -740,20 +818,24 @@ const jobs = createRingJobs({
     const ctx = resolveLocaleContext(localeInput);
     // Language Context Manager: carries the spoken language across the thread.
     const language = resolveThreadLanguage(userId, threadId, languageInput ?? null, text);
-    const needsTool = looksLikeActionCommand(text)
-      || /^(?:can|could|would) you (?:please )?(?:send|buy|pay|order|book|schedule|post|transfer|create|delete)\b/i.test(text);
+    // Every language is normalized to clear English before planning; the
+    // response language stays the user's detected language.
+    const english = await englishTranscript(text);
+    const needsTool = looksLikeActionCommand(english)
+      || /^(?:can|could|would) you (?:please )?(?:send|buy|pay|order|book|schedule|post|transfer|create|delete)\b/i.test(english);
     // Never send private commands, messages or account lookups to public search.
-    const privateLike = /@|\b(?:my|our|me|account|email|phone|address|messages|calendar|contacts|inbox|password|token)\b/i.test(text);
-    const general = !needsTool && !isSmallTalk(text) && isQuestionLike(text) && !privateLike;
+    const privateLike = /@|\b(?:my|our|me|account|email|phone|address|messages|calendar|contacts|inbox|password|token)\b/i.test(english);
+    const general = !needsTool && !isSmallTalk(english) && isQuestionLike(english) && !privateLike;
     // Follow-ups like "what's the price of that?" search with the previous request.
     const previous = [...history].reverse().find(m => m.role === "user")?.text.trim() ?? "";
-    const shortFollowUp = general && previous && text.trim().split(/\s+/).length <= 9
-      && /\b(it|that|this|those|these|them|they|he|she|its|their|one|answer|price|cost|meaning|definition)\b/i.test(text);
-    const web = general ? await searchWeb(shortFollowUp ? `${previous.slice(0, 180)} ${text}`.trim() : text) : [];
+    const shortFollowUp = general && previous && english.trim().split(/\s+/).length <= 9
+      && /\b(it|that|this|those|these|them|they|he|she|its|their|one|answer|price|cost|meaning|definition)\b/i.test(english);
+    const web = general ? await searchWeb(shortFollowUp ? `${previous.slice(0, 180)} ${english}`.trim() : english) : [];
     const connected = await connectedAppNames(userId);
-    const result = await brainTurn(text, history, web, ctx, language, connected);
+    const result = await brainTurn(english, history, web, ctx, language, connected);
     return {
       ...result, needsTool,
+      normalizedText: english,
       sources: web.map(({ title, url }) => ({ title, url })),
       language,
     };
