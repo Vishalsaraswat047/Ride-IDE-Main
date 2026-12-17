@@ -383,16 +383,19 @@ export async function createComposioConnectLink(
 export async function listComposioConnectedAccounts(userId: string): Promise<Array<{ id: string; toolkit: string; status: string }>> {
   const key = composioKey();
   if (!key) return [];
-  const res = await fetch(`${COMPOSIO_V31}/connected_accounts?user_ids=${encodeURIComponent(userId)}&limit=100`, {
+  // Composio's user_ids query filter misses some accounts (older project
+  // accounts returned nothing for a valid user), so list and match user_id
+  // ourselves — the project only holds this app's connected accounts.
+  const res = await fetch(`${COMPOSIO_V31}/connected_accounts?limit=100`, {
     headers: { "x-api-key": key, Accept: "application/json" },
     signal: AbortSignal.timeout(30_000),
   }).catch(() => null);
   if (!res?.ok) throw new ComposioConnectError(502, "Could not check connected accounts");
   const data = (await res.json().catch(() => ({}))) as {
-    items?: Array<{ id?: string; user_id?: string; status?: string; toolkit?: { slug?: string } | string }>;
+    items?: Array<{ id?: string; user_id?: string; status?: string; is_disabled?: boolean; toolkit?: { slug?: string } | string }>;
   };
   return (data.items ?? [])
-    .filter(item => !!item.id && item.user_id === userId)
+    .filter(item => !!item.id && item.user_id === userId && item.is_disabled !== true)
     .map((item) => ({
       id: String(item.id),
       toolkit: typeof item.toolkit === "string" ? item.toolkit : String(item.toolkit?.slug ?? ""),
