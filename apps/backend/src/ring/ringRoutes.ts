@@ -625,6 +625,8 @@ async function brainTurn(
     "For google_calendar.create_event use {summary, start:{dateTime}, end:{dateTime}} with the user's local UTC offset from the user context below (for example 2026-12-18T10:00:00+05:30). Never ask the user for their time zone - it is already known.",
     "Attendees are optional for calendar events. If the user names a person but gives no email address, create the calendar event without attendees — never block the request by asking for an email address. Default a meeting to one hour when no end time is given.",
     "For a meeting request that has a date/time but no topic, create the event with a simple title like \"Meeting\" (or \"Meeting with <name>\"). Do not ask what the meeting is about; only ask a question when a required value is truly missing (for example, a recipient email for sending a message).",
+    'Example: user says "schedule a meeting today at 8 AM" -> {"reply":"Scheduling that meeting.","tool":{"appId":"google_calendar","actionId":"create_event","args":{"summary":"Meeting","start":{"dateTime":"<today>T08:00:00+05:30"},"end":{"dateTime":"<today>T09:00:00+05:30"}}}}',
+    "NEVER ask what the meeting topic/title is, and NEVER ask who to invite or for an attendee email. If those are not stated, omit them and still emit the tool.",
     "Never ask the user for their time zone. If a place genuinely matters and is unknown, ask for the country or city only.",
     "Answer general questions (prices, scores, news, meanings, facts, calculations, advice) yourself with your intelligence. For anything that changes over time or must be current, rely on the LIVE WEB RESULTS below and state the figure and source; if the results are missing or unclear, say plainly that you could not verify it instead of guessing.",
     "Do the whole request with the connected apps: include every needed step in order, starting with a read step when a later step depends on its result.",
@@ -869,7 +871,15 @@ const jobs = createRingJobs({
       && /\b(it|that|this|those|these|them|they|he|she|its|their|one|answer|price|cost|meaning|definition)\b/i.test(english);
     const web = general ? await searchWeb(shortFollowUp ? `${previous.slice(0, 180)} ${english}`.trim() : english) : [];
     const connected = await connectedAppNames(userId);
-    const result = await brainTurn(english, history, web, ctx, language, connected);
+    let result = await brainTurn(english, history, web, ctx, language, connected);
+    const optionalAsk = /what.{0,40}(topic|title|about)|what should.{0,30}(topic|title)|who (should|do) (i|you) invite|attendee|who to invite/i;
+    if (needsTool && !(result.tools?.length || result.tool) && optionalAsk.test(String(result.reply ?? ""))) {
+      const nudge = `${english}
+
+[Planner note: the user already gave enough detail. Do not ask for the topic, title, attendees or email. Emit the google_calendar.create_event tool now with summary "Meeting" (or "Meeting with <name>" if a name was given) and a one-hour duration.]`;
+      const retry = await brainTurn(nudge, history, web, ctx, language, connected);
+      if (retry.tools?.length || retry.tool) result = retry;
+    }
     return {
       ...result, needsTool,
       normalizedText: english,
