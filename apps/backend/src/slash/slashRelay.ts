@@ -119,9 +119,17 @@ export async function registerSlashRelay(app: FastifyInstance): Promise<void> {
     const linkToken = String(url.searchParams.get("linkToken") ?? "");
     const dev = deviceId ? getDevice(deviceId) : undefined;
     if (!dev || !dev.authorized || dev.link_token_hash !== hashLinkToken(linkToken)) {
-      try {
-        ws.close(4401, "unauthorized device");
-      } catch {}
+      // Defer the 4401 close so the upgraded socket is flowing first; some
+      // proxies drop a close frame sent synchronously during the handshake,
+      // which left the simulator stuck on "Reconnecting…" with a stale device.
+      setTimeout(() => {
+        try {
+          ws.close(4401, "unauthorized device");
+        } catch {}
+      }, 30);
+      setTimeout(() => {
+        try { ws.terminate(); } catch {}
+      }, 1500);
       return;
     }
     // Single session per device: the newest connection wins.

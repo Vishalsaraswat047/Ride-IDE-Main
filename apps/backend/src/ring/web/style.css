@@ -191,3 +191,103 @@ body.ring3d-on[data-state="muted"] .ring-core{opacity:.45}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001ms!important;animation-iteration-count:1!important;transition-duration:.001ms!important}
 }
+
+
+/* ── NOVA refresh: dark ring stage + clean pairing dashboard ─────────── */
+:root{--bg:#f5f5f8;--paper:#fff;--tile:#f4f4f6;--ink:#1b1b1e;--sub:#6b6b73;--line:#e8e8ec;--accent:#574391;--tint:#f0ecff}
+body{font-family:"Geist","Geist Sans",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:#f5f5f8}
+.topbar{padding-top:20px;padding-bottom:12px}
+.brand-mark{background:#17171b;box-shadow:0 8px 18px -10px rgba(20,20,30,.55)}
+.brand-name{font-weight:700;letter-spacing:-.02em}
+.pill{background:#fff;border-color:#e8e8ec;box-shadow:0 1px 2px rgba(20,20,40,.04);font-weight:650}
+#connPill[data-conn="reconnecting"]{color:#b45309;background:#fdf3e3;border-color:#f5e0bf}
+#connPill[data-conn="reconnecting"]::before{background:#e0a549}
+#connPill[data-conn="online"]{background:#e7f6ee;border-color:#cdebd9}
+.shell{gap:22px;padding-bottom:64px}
+.stage-card{
+  position:relative;overflow:hidden;color:#f4f4f8;
+  background:
+    radial-gradient(120% 80% at 50% -10%,rgba(185,168,255,.24),transparent 58%),
+    radial-gradient(90% 70% at 100% 100%,rgba(87,67,145,.28),transparent 62%),
+    #0c0c10;
+  border:1px solid rgba(255,255,255,.08);border-radius:34px;padding:26px 24px 24px;
+  box-shadow:0 30px 60px -34px rgba(12,12,22,.6);
+}
+.stage-card::before{
+  content:"OPENSLASH";position:absolute;top:18px;left:0;right:0;text-align:center;
+  font-size:10px;font-weight:650;letter-spacing:.34em;color:rgba(255,255,255,.42);pointer-events:none;
+}
+.ring-wrap{width:min(330px,76vw);margin-top:18px}
+.ring-halo{background:radial-gradient(circle,rgba(185,168,255,.34) 0%,transparent 62%);opacity:.7}
+.state-line{color:#fff;font-size:14.5px;font-weight:600;margin-top:18px}
+.transcript{color:#a3a3b0;font-size:13.5px}
+.reply{color:#f4f4f8}
+.sources{color:#a3a3b0}
+.sources a{color:#b9a8ff;text-decoration:none}
+.sources-label{color:#7e7e89}
+.hint{color:#7e7e89;font-size:11.5px;max-width:400px;margin-top:15px}
+.controls{margin-top:18px;gap:8px}
+.ctl{border-color:rgba(255,255,255,.16);background:rgba(255,255,255,.08);color:#f4f4f8;min-height:40px;padding:0 17px;font-size:12.5px;font-weight:650}
+.ctl:hover{background:rgba(255,255,255,.14)}
+.ctl-solid{background:#fff;border-color:#fff;color:#17171b}
+.ctl-solid:hover{background:#ececf2}
+.text-form input{width:240px;background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.14);color:#fff;min-height:40px;padding:0 16px;font-size:12.5px}
+.text-form input::placeholder{color:#8e8e99}
+.text-form input:focus{border-color:rgba(185,168,255,.7);box-shadow:0 0 0 3px rgba(185,168,255,.18)}
+.task-card{background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.12);border-radius:20px;padding:14px 16px}
+.task-title{color:#fff}
+.task-row{color:#a3a3b0}
+.task-id{color:#7e7e89}
+.approval{border-top-color:rgba(255,255,255,.12)}
+.approval-title{color:#f0b35e}
+.approval-summary{color:#e6e6ee}
+.approval-btns .primary{background:#fff;color:#17171b}
+.approval-btns .primary:hover{background:#ececf2}
+.approval-btns .danger{background:rgba(255,157,146,.16);color:#ffb4aa;border-color:rgba(255,157,146,.24)}
+.approval-btns .danger:hover{background:rgba(255,157,146,.24)}
+
+/* Side cards */
+.card{background:#fff;border:1px solid #ececf0;border-radius:26px;padding:18px;box-shadow:0 1px 2px rgba(25,25,51,.03),0 16px 34px -26px rgba(25,25,51,.25)}
+.pair-card summary{font-size:15px;font-weight:750;color:#1b1b1e;letter-spacing:-.01em}
+.pair-card summary::after{width:26px;height:26px;border-radius:50%;background:#f4f4f6;color:#6b6b73;display:grid;place-items:center;font-size:16px}
+.steps{font-size:12.5px;line-height:1.6;color:#6b6b73}
+#pairForm{gap:11px}
+#pairForm label{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b6b73}
+.code-field{position:relative}
+.code-boxes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:7px}
+.code-boxes span{
+  display:grid;place-items:center;height:54px;border-radius:15px;border:1px solid #e8e8ec;background:#f4f4f6;
+  color:#1b1b1e;font-size:23px;font-weight:750;line-height:1;font-variant-numeric:tabular-nums;
+  transition:border-color .15s ease,background .15s ease,box-shadow .15s ease;
+}
+.code-boxes span:empty::after{content:"·";color:#c5c5cd;font-size:22px}
+.code-boxes span.is-filled{background:#fff;border-color:#d9d2f2}
+.code-boxes span.is-active{border-color:#574391;background:#fff;box-shadow:0 0 0 3px rgba(87,67,145,.12)}
+.code-boxes span.is-filled::after{content:none}
+.code-field:has(.code-input[aria-invalid="true"]) .code-boxes span{border-color:#e2a69d;background:#fdeeeb}
+#pairCode.code-input{
+  position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:15px;
+  background:transparent;color:transparent;caret-color:transparent;font-size:16px;letter-spacing:0;opacity:0;cursor:text;
+}
+#pairCode.code-input:focus{box-shadow:none;border:0;background:transparent}
+#pairForm .ctl-solid{width:100%;min-height:44px;border-radius:999px;background:#17171b;border-color:#17171b;color:#fff;font-size:13px}
+#pairForm .ctl-solid:hover{background:#26262d}
+#pairMessage{font-size:11.5px;color:#6b6b73;line-height:1.5;text-align:center;margin-top:-2px}
+.tips-card h2{font-size:14px;font-weight:750;letter-spacing:-.01em}
+.tips-card ul{gap:12px}
+.tips-card li{font-size:12.5px;line-height:1.55;color:#6b6b73}
+.tips-card li b{color:#1b1b1e;font-weight:700}
+
+/* Dev + toast */
+#devPanel{background:#fff;border-color:#e8e8ec;border-radius:24px;box-shadow:0 28px 60px -26px rgba(20,20,40,.45)}
+.toast{background:#17171b;border-radius:999px;font-weight:600;box-shadow:0 18px 40px -18px rgba(23,23,27,.65)}
+
+@media (max-width:900px){
+  .stage-card{padding:22px 14px 20px;border-radius:30px}
+  .ring-wrap{width:min(300px,74vw)}
+}
+@media (max-width:560px){
+  .topbar{padding:14px 14px 8px}
+  .shell{padding:4px 12px 44px;gap:14px}
+  .text-form input{width:auto}
+}

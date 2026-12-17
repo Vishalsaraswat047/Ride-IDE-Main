@@ -75,8 +75,13 @@
         <li>Type the six-digit code here to connect this screen.</li>
       </ol>
       <form id="pairForm">
-        <label for="pairCode">Six-digit pairing code</label>
-        <input id="pairCode" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="pairMessage" placeholder="000000">
+        <label for="pairCode">6-digit pairing code</label>
+        <div class="code-field">
+          <div class="code-boxes" id="codeBoxes" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <input id="pairCode" class="code-input" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="pairMessage" placeholder="000000">
+        </div>
         <button class="ctl ctl-solid" id="pairSubmit" type="submit">Pair ring</button>
         <span id="pairMessage" role="status">Codes expire after five minutes.</span>
       </form>

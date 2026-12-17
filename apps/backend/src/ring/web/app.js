@@ -841,6 +841,7 @@ $("pairForm").addEventListener("submit", async (event) => {
   if ($("pairSubmit").disabled) return;
   $("pairSubmit").disabled = true;
   field.removeAttribute("aria-invalid");
+  renderPairBoxes();
   $("pairMessage").textContent = "Pairing…";
   try {
     // Never send the previous account's headers or log the new link token.
@@ -852,6 +853,7 @@ $("pairForm").addEventListener("submit", async (event) => {
     if (!response.ok || !result.deviceId || !result.linkToken) {
       field.setAttribute("aria-invalid", "true");
       field.select();
+      renderPairBoxes();
       throw new Error(result.error || "Pairing failed. Request a new code.");
     }
     clearPairing();
@@ -872,6 +874,28 @@ window.addEventListener("storage", (event) => {
     $("stateLabel").textContent = "Pairing changed in another tab. Reload to use this ring.";
   }
 });
+// Six-digit pairing boxes mirror the input (which stays focusable and
+// accepts one-time-code autofill).
+const pairInput = $("pairCode");
+const pairBoxes = Array.from(document.querySelectorAll("#codeBoxes span"));
+function renderPairBoxes() {
+  if (!pairInput) return;
+  const digits = String(pairInput.value || "").replace(/\D/g, "").slice(0, 6);
+  if (pairInput.value !== digits) pairInput.value = digits;
+  const focused = document.activeElement === pairInput;
+  pairBoxes.forEach((box, index) => {
+    box.textContent = digits[index] || "";
+    box.classList.toggle("is-filled", Boolean(digits[index]));
+    box.classList.toggle("is-active", focused && index === Math.min(digits.length, 5));
+  });
+}
+if (pairInput) {
+  pairInput.addEventListener("input", renderPairBoxes);
+  pairInput.addEventListener("focus", renderPairBoxes);
+  pairInput.addEventListener("blur", renderPairBoxes);
+}
+renderPairBoxes();
+
 (async () => {
   try { cfg = await (await fetch("/ring/config")).json(); } catch { cfg = {}; }
   logLine(`model=${cfg.model || "?"} openrouter=${cfg.openrouterConfigured} elevenlabs=${cfg.elevenlabsConfigured} supabase=${cfg.supabaseConfigured}`);
