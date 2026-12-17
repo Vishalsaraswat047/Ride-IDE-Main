@@ -149,8 +149,8 @@ function needsEnglishNormalization(text: string): boolean {
 
 /** Translate / clean a noisy voice transcript from any language into clear
  *  English for planning. Keeps names, dates, times, emails and numbers. */
-async function englishTranscript(transcript: string): Promise<string> {
-  if (!needsEnglishNormalization(transcript)) return transcript;
+async function englishTranscript(transcript: string, force = false): Promise<string> {
+  if (!force && !needsEnglishNormalization(transcript)) return transcript;
   try {
     const raw = await openRouterComplete(
       [
@@ -1008,10 +1008,17 @@ export async function registerRingRoutes(app: FastifyInstance): Promise<void> {
     if (pendingLanguage.size > 500) {
       for (const [key, value] of pendingLanguage) if (Date.now() - value.at > 600_000) pendingLanguage.delete(key);
     }
+    // Every language is transcribed to English for planning; the response
+    // language remains the one detected above.
+    const original = text;
+    let englishText = original;
+    if (original && ctx.language_code !== "en") {
+      englishText = await englishTranscript(original, true);
+    }
     return {
       ok: true,
       provider: "elevenlabs",
-      text,
+      text: englishText,
       language: ctx.language_code,
       languageCode: ctx.language_code,
       languageName: ctx.detected_language,
