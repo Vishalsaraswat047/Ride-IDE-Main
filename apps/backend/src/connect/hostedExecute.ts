@@ -205,6 +205,8 @@ export function buildHostedTool(
         description: str(args.description ?? args.notes) || undefined,
         attendees: attendees.length ? attendees : undefined,
         timezone: tzProp,
+        create_meeting_room: typeof args.create_meeting_room === "boolean" ? args.create_meeting_room
+          : typeof args.createMeetingRoom === "boolean" ? args.createMeetingRoom : undefined,
       });
       if (actionId === "create_event") {
         if (allDay && startRaw) {

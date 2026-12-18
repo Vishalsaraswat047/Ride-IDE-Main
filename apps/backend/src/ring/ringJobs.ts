@@ -124,16 +124,26 @@ function requiresPaymentApproval(tool: ToolCall): boolean {
   return false;
 }
 
+/** A Google Meet meeting scheduled at a time is a Google Calendar event with a Meet room. */
+function isScheduledMeet(tool: ToolCall): boolean {
+  const app = tool.appId.toLowerCase();
+  const act = tool.actionId.toLowerCase();
+  return /google_calendar|calendar/.test(app) && /create_event|update_event/.test(act) && tool.args?.create_meeting_room === true;
+}
+
 /** Structured notification type the app's card engine renders. */
-function notificationTypeFor(appId: string, actionId: string, pending: boolean): string {
-  const app = appId.toLowerCase();
-  const act = actionId.toLowerCase();
+function notificationTypeFor(tool: ToolCall, pending: boolean): string {
+  const app = tool.appId.toLowerCase();
+  const act = tool.actionId.toLowerCase();
   if (/gmail|whatsapp|slack|telegram|discord|outlook|microsoft_graph/.test(app)
     || /send_message|send_mail|send_email|post_message|create_draft|reply/.test(act)) {
     return pending ? "message_approval" : "message_sent";
   }
   if (app === "googlemeet" || /googlemeet|google_meet/.test(app)) {
     return pending ? "approval_required" : "meeting_created";
+  }
+  if (isScheduledMeet(tool)) {
+    return pending ? "calendar_approval" : "meeting_scheduled";
   }
   if (/google_calendar|calendar|calendly/.test(app) || /event/.test(act)) {
     return pending ? "calendar_approval" : "calendar_event";
@@ -157,21 +167,80 @@ const appLabel = (id: string) => ({"gmail":"Gmail","google_calendar":"Google Cal
   "google_sheets":"Google Sheets","github":"GitHub","microsoft-outlook":"Outlook","googlemeet":"Google Meet"} as Record<string, string>)[id]
   ?? id.charAt(0).toUpperCase() + id.slice(1).replaceAll("_", " ");
 
+/** Find a Google Meet join URL anywhere inside an app receipt. */
+function deepMeetUrl(value: unknown, depth = 0): string {
+  if (depth > 8 || value == null) return "";
+  if (typeof value === "string") {
+    const m = value.match(/https:\/\/meet\.google\.com\/[A-Za-z0-9_-]+(?:\?[^\s"'<>]*)?/);
+    return m ? m[0] : "";
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = deepMeetUrl(item, depth + 1);
+      if (found) return found;
+    }
+    return "";
+  }
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    const direct = o.meetingUri ?? o.meeting_uri ?? o.meetLink ?? o.meet_link ?? o.hangoutLink ?? o.hangout_link;
+    if (typeof direct === "string") {
+      const found = deepMeetUrl(direct, depth + 1);
+      if (found) return found;
+    }
+    for (const v of Object.values(o)) {
+      const found = deepMeetUrl(v, depth + 1);
+      if (found) return found;
+    }
+  }
+  return "";
+}
+
 /** Meeting link from a Google Meet receipt, when present. */
 function meetLink(tool: ToolCall, result: unknown): string {
-  if (tool.appId !== "googlemeet") return "";
+  const app = tool.appId.toLowerCase();
+  const act = tool.actionId.toLowerCase();
+  const relevant = app === "googlemeet" || /googlemeet|google_meet/.test(app)
+    || (/google_calendar|calendar/.test(app) && /create_event|update_event/.test(act));
+  if (!relevant) return "";
+  const direct = deepMeetUrl(result);
+  if (direct) return direct;
   try {
     let cur: unknown = result;
     for (let i = 0; i < 4 && cur && typeof cur === "object" && !Array.isArray(cur); i++) {
       const o = cur as Record<string, unknown>;
-      const uri = o.meetingUri ?? o.meeting_uri ?? o.meetLink ?? o.hangoutLink ?? o.hangout_link;
-      if (typeof uri === "string" && /^https?:\/\//.test(uri)) return uri;
       const code = o.meetingCode ?? o.meeting_code;
       if (typeof code === "string" && /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(code)) return "https://meet.google.com/" + code;
       cur = o.data ?? o.response_data ?? o.space ?? o.result;
     }
   } catch { /* ignore */ }
   return "";
+}
+
+/** Human wording for a freshly completed tool call (before localization). */
+function confirmationText(tool: ToolCall, result: unknown): { english: string; hint: string; link: string } {
+  const link = meetLink(tool, result);
+  if (isScheduledMeet(tool)) {
+    const args = tool.args ?? {};
+    const title = String(args.summary ?? args.title ?? args.name ?? "").trim() || "Meeting";
+    const timeZone = String(args.timeZone ?? args.timezone ?? "Asia/Kolkata");
+    const rawStart = typeof args.start === "string" ? args.start
+      : args.start && typeof args.start === "object" ? String((args.start as Record<string, unknown>).dateTime ?? (args.start as Record<string, unknown>).date ?? "")
+      : String(args.startTime ?? args.start_datetime ?? args.dateTime ?? "");
+    let when = "";
+    const ms = Date.parse(rawStart);
+    if (Number.isFinite(ms)) {
+      try {
+        when = new Intl.DateTimeFormat("en-US", {
+          timeZone, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+        }).format(new Date(ms));
+      } catch { when = rawStart; }
+    } else if (rawStart) when = rawStart;
+    const english = `Google Meet scheduled: ${title}${when ? " — " + when : ""}.${link ? " Join: " + link : ""}`;
+    return { english, hint: "Google Meet meeting scheduled on the user's calendar with a Meet link.", link };
+  }
+  const english = appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." + (link ? " Join: " + link : "");
+  return { english, hint: `${appLabel(tool.appId)} completed "${actionLabel(tool)}" for the user.`, link };
 }
 
 function parse(raw: unknown, fallback: unknown) {
@@ -339,9 +408,7 @@ export function createRingJobs(events: Events) {
     if (!isConfirmed(tool, receipt)) return fail(job, "The app did not confirm the result. Check it before retrying.", "UNVERIFIED");
     p.result = safeReceipt(receipt.result);
     p.verified = true;
-    const link = meetLink(tool, receipt.result);
-    const english = appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." + (link ? " Join: " + link : "");
-    const hint = `${appLabel(tool.appId)} completed "${actionLabel(tool)}" for the user.`;
+    const { english, hint, link } = confirmationText(tool, receipt.result);
     let summary = await events.localize(job.userId, p.language, english, hint).catch(() => english);
     if (link && !summary.includes(link)) summary += " " + link;
     if (plan.length > 1) {
@@ -354,7 +421,7 @@ export function createRingJobs(events: Events) {
     }
     inTransaction(() => save(job, "done", "completed", summary));
     announce(job, "task_completed", languagePhrase(p.language, "task_completed"),
-      notificationTypeFor(tool.appId, tool.actionId, false));
+      notificationTypeFor(tool, false));
   }
 
   /**
@@ -388,7 +455,7 @@ export function createRingJobs(events: Events) {
         const title = languagePhrase(p.language, "approval_required");
         return announce(job, "approval_required",
           plan.length > 1 ? `${title} · ${index + 1}/${plan.length}` : title,
-          notificationTypeFor(tool.appId, tool.actionId, true));
+          notificationTypeFor(tool, true));
       }
       const reading = action.method === "GET";
       inTransaction(() => save(job, reading ? "reading" : "executing", "running",
@@ -413,9 +480,8 @@ export function createRingJobs(events: Events) {
       }
       p.result = safeReceipt(receipt.result);
       p.verified = true;
-      const link = meetLink(tool, receipt.result);
-      p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId,
-        summary: appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." + (link ? " Join: " + link : "") }];
+      const { english: stepEnglish } = confirmationText(tool, receipt.result);
+      p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId, summary: stepEnglish }];
       p.stepIndex = index + 1;
       if (plan.length > 1) p.timeline.push({ status: `step ${p.stepIndex} done`, at: now() });
       if ((p.stepIndex ?? 0) < plan.length) inTransaction(() => save(job, "executing", "running"));
@@ -433,7 +499,7 @@ export function createRingJobs(events: Events) {
     const lastTool = plan[plan.length - 1];
     announce(job, "task_completed",
       languagePhrase(p.language, plan.length > 1 ? "all_steps" : "task_completed"),
-      plan.length > 1 ? "task_completed" : lastTool ? notificationTypeFor(lastTool.appId, lastTool.actionId, false) : "task_completed");
+      plan.length > 1 ? "task_completed" : lastTool ? notificationTypeFor(lastTool, false) : "task_completed");
   }
 
   async function dispatch(job: Job, tool: ToolCall, approved: boolean) {
