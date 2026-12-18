@@ -83,6 +83,17 @@ export const CONNECT_PROVIDERS: ConnectProviderDef[] = [
     webhook: { kind: "google-drive", header: "x-goog-channel-token" },
   },
   {
+    id: "googlemeet", name: "Google Meet", category: "Productivity", auth: "oauth",
+    authLabel: "OAuth 2.0 (Google)",
+    authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    tokenUrl: "https://oauth2.googleapis.com/token",
+    revokeUrl: "https://oauth2.googleapis.com/revoke",
+    scopes: `https://www.googleapis.com/auth/meetings.space.created https://www.googleapis.com/auth/meetings.space.readonly ${GOOGLE_OPENID}`,
+    extraAuthorizeParams: [["access_type", "offline"], ["prompt", "consent"]],
+    pkce: true, tokenAuth: "form", refreshable: true,
+    profile: { url: "https://openidconnect.googleapis.com/v1/userinfo", accountIdPath: "sub", labelPaths: ["email", "name"] },
+  },
+  {
     id: "google_calendar", name: "Google Calendar", category: "Productivity", auth: "oauth",
     authLabel: "OAuth 2.0 (Google)",
     authorizeUrl: "https://accounts.google.com/o/oauth2/v2/auth",

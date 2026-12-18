@@ -23,6 +23,7 @@ export interface HostedResolution {
 const TOOLKITS: Record<string, string[]> = {
   gmail: ["gmail"],
   google_calendar: ["googlecalendar"],
+  googlemeet: ["googlemeet", "google_meet"],
   google_drive: ["googledrive"],
   google_docs: ["googledocs"],
   google_sheets: ["googlesheets"],
@@ -57,14 +58,16 @@ function norm(value: string): string {
 }
 
 /** Composio's unified provider toolkits cover several services in one grant. */
-const GOOGLE_APPS = new Set(["gmail", "google_calendar", "google_drive", "google_docs", "google_sheets", "google_tasks", "google_contacts"]);
-const GOOGLE_APP_ALIASES = new Set(["gmail", "googlecalendar", "googledrive", "googledocs", "googlesheets", "googletasks", "googlecontacts"]);
+const GOOGLE_APPS = new Set(["gmail", "google_calendar", "google_drive", "google_docs", "google_sheets", "google_tasks", "google_contacts", "googlemeet"]);
+const GOOGLE_APP_ALIASES = new Set(["gmail", "googlecalendar", "googledrive", "googledocs", "googlesheets", "googletasks", "googlecontacts", "googlemeet"]);
 
 function googleUnifiedCall(appId: string, actionId: string, input: Record<string, unknown>): { slug: string; args: Record<string, unknown> } | null {
   const native = buildHostedTool(appId, actionId, input);
   if (!native) return null;
   const map: Record<string, string> = {
     GOOGLECALENDAR_CREATE_EVENT: "GOOGLESUPER_CREATE_EVENT",
+    GOOGLEMEET_CREATE_MEET: "GOOGLESUPER_CREATE_MEET",
+    GOOGLEMEET_GET_MEET: "GOOGLESUPER_GET_MEET",
     GOOGLECALENDAR_UPDATE_EVENT: "GOOGLESUPER_UPDATE_EVENT",
     GOOGLECALENDAR_DELETE_EVENT: "GOOGLESUPER_DELETE_EVENT",
     GOOGLECALENDAR_EVENTS_LIST: "GOOGLESUPER_EVENTS_LIST",
@@ -154,6 +157,22 @@ export function buildHostedTool(
   input: Record<string, unknown>,
 ): { slug: string; args: Record<string, unknown> } | null {
   const args = input ?? {};
+  if (appId === "googlemeet" || appId === "google_meet") {
+    if (actionId === "create_meet" || actionId === "create_meeting" || actionId === "create_space") {
+      const rawConfig = args.config && typeof args.config === "object" && !Array.isArray(args.config)
+        ? (args.config as Record<string, unknown>)
+        : {};
+      const config: Record<string, unknown> = { ...rawConfig };
+      if (!config.accessType) config.accessType = str(args.accessType) || "OPEN";
+      return { slug: "GOOGLEMEET_CREATE_MEET", args: { config } };
+    }
+    if (actionId === "get_meet" || actionId === "get_space") {
+      const space = str(args.spaceName ?? args.space_name ?? args.spaceId ?? args.name);
+      if (!space) return null;
+      return { slug: "GOOGLEMEET_GET_MEET", args: { space_name: space } };
+    }
+    return null;
+  }
   if (appId === "google_calendar") {
     if (actionId === "list_events") {
       const timeZone = str(args.timeZone ?? args.timezone) || undefined;

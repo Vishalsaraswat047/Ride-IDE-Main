@@ -90,6 +90,14 @@ export const CATALOG_ACTIONS: Record<string, CatalogEntry> = {
     ],
     triggers: [T("file_changed", "File changed", "/files?orderBy=modifiedTime%20desc&pageSize=10")],
   },
+  googlemeet: {
+    baseUrl: "https://meet.googleapis.com", targetCategory: "video_conferencing",
+    actions: [
+      A("create_meet", "Create Meet link", "POST", "/v2/spaces"),
+      A("get_meet", "Get Meet details", "GET", "/v2/spaces/{spaceName}"),
+    ],
+    triggers: [],
+  },
   google_calendar: {
     baseUrl: "https://www.googleapis.com/calendar/v3", targetCategory: "scheduling",
     actions: [

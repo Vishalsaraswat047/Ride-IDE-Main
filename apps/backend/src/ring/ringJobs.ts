@@ -132,6 +132,9 @@ function notificationTypeFor(appId: string, actionId: string, pending: boolean):
     || /send_message|send_mail|send_email|post_message|create_draft|reply/.test(act)) {
     return pending ? "message_approval" : "message_sent";
   }
+  if (app === "googlemeet" || /googlemeet|google_meet/.test(app)) {
+    return pending ? "approval_required" : "meeting_created";
+  }
   if (/google_calendar|calendar|calendly/.test(app) || /event/.test(act)) {
     return pending ? "calendar_approval" : "calendar_event";
   }
@@ -151,8 +154,25 @@ function notificationTypeFor(appId: string, actionId: string, pending: boolean):
   return pending ? "approval_required" : "task_completed";
 }
 const appLabel = (id: string) => ({"gmail":"Gmail","google_calendar":"Google Calendar","google_drive":"Google Drive",
-  "google_sheets":"Google Sheets","github":"GitHub","microsoft-outlook":"Outlook"} as Record<string, string>)[id]
+  "google_sheets":"Google Sheets","github":"GitHub","microsoft-outlook":"Outlook","googlemeet":"Google Meet"} as Record<string, string>)[id]
   ?? id.charAt(0).toUpperCase() + id.slice(1).replaceAll("_", " ");
+
+/** Meeting link from a Google Meet receipt, when present. */
+function meetLink(tool: ToolCall, result: unknown): string {
+  if (tool.appId !== "googlemeet") return "";
+  try {
+    let cur: unknown = result;
+    for (let i = 0; i < 4 && cur && typeof cur === "object" && !Array.isArray(cur); i++) {
+      const o = cur as Record<string, unknown>;
+      const uri = o.meetingUri ?? o.meeting_uri ?? o.meetLink ?? o.hangoutLink ?? o.hangout_link;
+      if (typeof uri === "string" && /^https?:\/\//.test(uri)) return uri;
+      const code = o.meetingCode ?? o.meeting_code;
+      if (typeof code === "string" && /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(code)) return "https://meet.google.com/" + code;
+      cur = o.data ?? o.response_data ?? o.space ?? o.result;
+    }
+  } catch { /* ignore */ }
+  return "";
+}
 
 function parse(raw: unknown, fallback: unknown) {
   try { return JSON.parse(String(raw)) ?? fallback; } catch { return fallback; }
@@ -213,6 +233,11 @@ function isConfirmed(tool: ToolCall, result: ExecuteResponse): boolean {
   if (data.ok === false || data.error || data.success === false || data._truncated === true) return false;
   if (tool.appId === "gmail" && tool.actionId === "send_message") {
     return !!(data.id || data.messageId || data.message_id || data.threadId);
+  }
+  if (tool.appId === "googlemeet" && /^(create_meet|create_meeting|create_space)$/.test(tool.actionId)) {
+    const nested = data.data && typeof data.data === "object" ? (data.data as Record<string, unknown>) : data;
+    return !!(nested.meetingUri || nested.meeting_uri || nested.meetingCode || nested.meeting_code
+      || (typeof nested.name === "string" && nested.name.startsWith("spaces/")));
   }
   if (tool.appId === "google_calendar" && /^(create|update)_event$/.test(tool.actionId)) {
     const id = data.id ?? data.eventId ?? data.event_id ?? data.htmlLink;
@@ -314,9 +339,11 @@ export function createRingJobs(events: Events) {
     if (!isConfirmed(tool, receipt)) return fail(job, "The app did not confirm the result. Check it before retrying.", "UNVERIFIED");
     p.result = safeReceipt(receipt.result);
     p.verified = true;
-    const english = appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + ".";
+    const link = meetLink(tool, receipt.result);
+    const english = appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." + (link ? " Join: " + link : "");
     const hint = `${appLabel(tool.appId)} completed "${actionLabel(tool)}" for the user.`;
-    const summary = await events.localize(job.userId, p.language, english, hint).catch(() => english);
+    let summary = await events.localize(job.userId, p.language, english, hint).catch(() => english);
+    if (link && !summary.includes(link)) summary += " " + link;
     if (plan.length > 1) {
       p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId, summary }];
       p.stepIndex = index + 1;
@@ -386,8 +413,9 @@ export function createRingJobs(events: Events) {
       }
       p.result = safeReceipt(receipt.result);
       p.verified = true;
+      const link = meetLink(tool, receipt.result);
       p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId,
-        summary: appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." }];
+        summary: appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." + (link ? " Join: " + link : "") }];
       p.stepIndex = index + 1;
       if (plan.length > 1) p.timeline.push({ status: `step ${p.stepIndex} done`, at: now() });
       if ((p.stepIndex ?? 0) < plan.length) inTransaction(() => save(job, "executing", "running"));
@@ -395,9 +423,12 @@ export function createRingJobs(events: Events) {
     const receipts = p.receipts ?? [];
     p.verified = receipts.length > 0;
     const english = receipts.length ? receipts.map(r => r.summary).join(" ") : "Done.";
-    const summary = await events.localize(job.userId, p.language, english,
+    let summary = await events.localize(job.userId, p.language, english,
       `${receipts.length || plan.length} steps were completed across the user's connected apps.`,
     ).catch(() => english);
+    const lastMeet = plan[plan.length - 1];
+    const lastLink = lastMeet ? meetLink(lastMeet, p.result) : "";
+    if (lastLink && !summary.includes(lastLink)) summary += " " + lastLink;
     inTransaction(() => save(job, "done", "completed", summary));
     const lastTool = plan[plan.length - 1];
     announce(job, "task_completed",
