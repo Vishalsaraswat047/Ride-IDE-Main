@@ -58,7 +58,7 @@ function norm(value: string): string {
 }
 
 /** Composio's unified provider toolkits cover several services in one grant. */
-const GOOGLE_APPS = new Set(["gmail", "google_calendar", "google_drive", "google_docs", "google_sheets", "google_tasks", "google_contacts", "googlemeet"]);
+const GOOGLE_APPS = new Set(["gmail", "google_calendar", "google_drive", "google_docs", "google_sheets", "google_tasks", "google_contacts"]);
 const GOOGLE_APP_ALIASES = new Set(["gmail", "googlecalendar", "googledrive", "googledocs", "googlesheets", "googletasks", "googlecontacts", "googlemeet"]);
 
 function googleUnifiedCall(appId: string, actionId: string, input: Record<string, unknown>): { slug: string; args: Record<string, unknown> } | null {
@@ -384,6 +384,29 @@ export async function resolveHostedCall(args: {
   }
   const isActive = (a: { status: string }) => !a.status || /active|connected|enabled/i.test(a.status);
 
+  // Google Meet: always use the dedicated googlemeet grant. The unified
+  // googlesuper OAuth grant does not include meetings.space.created, so
+  // routing Meet through it fails with 403 insufficient scopes even when a
+  // working googlemeet account is connected.
+  if (args.appId === "googlemeet" || args.appId === "google_meet") {
+    const builtMeet = buildHostedTool(args.appId, args.actionId, args.input);
+    const directMeet = accounts.find((a) => /^google_?meet$/.test(norm(a.toolkit)) && isActive(a));
+    if (builtMeet && directMeet) {
+      return {
+        call: {
+          lane: "composio",
+          accountId: directMeet.id,
+          ownerUserId: directMeet.owner || args.userId,
+          toolSlug: builtMeet.slug,
+          args: builtMeet.args,
+        },
+      };
+    }
+    if (builtMeet) {
+      return { error: { code: "NOT_CONNECTED", message: "Connect Google Meet in Connections to create Meet links" } };
+    }
+    return { skip: true };
+  }
   // Unified Google provider grant (one Google sign-in covers every service).
   if (GOOGLE_APPS.has(args.appId)) {
     const unified = googleUnifiedCall(args.appId, args.actionId, args.input);
