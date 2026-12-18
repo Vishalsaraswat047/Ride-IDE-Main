@@ -443,10 +443,10 @@ async function searchWikipedia(query: string, limit = 2): Promise<WebSource[]> {
     const res = await fetch(searchUrl, { headers: { "User-Agent": WIKI_UA, Accept: "application/json" }, signal: AbortSignal.timeout(7000) });
     if (!res.ok) return [];
     const data = (await res.json().catch(() => ({}))) as { pages?: Array<{ key?: string; title?: string; excerpt?: string; description?: string }> };
-    const mediaQuery = /(film|movie|song|album|tv series|web series|game)/i.test(query);
+    const mediaQuery = /\b(film|movie|song|album|tv series|web series|game)\b/i.test(query);
     const hits = (data.pages ?? [])
       .filter((p) => p.title || p.key)
-      .filter((p) => mediaQuery || !/(film|movie|song|album|tv series|web series|video game)/i.test(`${p.title ?? ""} ${p.description ?? ""} ${p.excerpt ?? ""}`))
+      .filter((p) => mediaQuery || !/\b(film|movie|song|album|tv series|web series|video game)\b/i.test(`${p.title ?? ""} ${p.description ?? ""} ${p.excerpt ?? ""}`))
       .slice(0, 4);
     if (!hits.length) return [];
     const titles = hits.map((p) => p.title || p.key || "").filter(Boolean).slice(0, 3);
@@ -458,16 +458,30 @@ async function searchWikipedia(query: string, limit = 2): Promise<WebSource[]> {
     for (const page of Object.values(edata.query?.pages ?? {})) {
       if (page?.title) byTitle.set(page.title.toLowerCase(), { title: page.title, extract: String(page.extract ?? "") });
     }
+    if (!byTitle.size) {
+      await Promise.all(hits.slice(0, 2).map(async (hit) => {
+        const key = hit.key || hit.title;
+        if (!key) return;
+        try {
+          const sr = await fetch("https://en.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(key.replace(/ /g, "_")), {
+            headers: { "User-Agent": WIKI_UA, Accept: "application/json" }, signal: AbortSignal.timeout(6000),
+          });
+          if (!sr.ok) return;
+          const sd = (await sr.json().catch(() => ({}))) as { title?: string; extract?: string };
+          if (sd.extract) byTitle.set(String(sd.title ?? hit.title ?? key).toLowerCase(), { title: String(sd.title ?? hit.title ?? key), extract: String(sd.extract) });
+        } catch { /* skip */ }
+      }));
+    }
     const out: WebSource[] = [];
     for (const hit of hits) {
       const title = hit.title || hit.key || "";
       if (!title) continue;
       const page = byTitle.get(title.toLowerCase());
       const snippet = decodeHtml(hit.excerpt ?? hit.description ?? "").slice(0, 420);
-      const extract = (page?.extract ?? "").replace(/\n{2,}/g, "\n").trim().slice(0, 2400);
+      const extract = (page?.extract ?? "").replace(/\n{2,}/g, "\n").trim().slice(0, 3600);
       if (!snippet && !extract) continue;
       out.push({
-        title: "Wikipedia — " + (page?.title ?? title.replace(/_/g, " ")),
+        title: "Wikipedia - " + (page?.title ?? title.replace(/_/g, " ")),
         url: "https://en.wikipedia.org/wiki/" + encodeURIComponent((hit.key || title).replace(/ /g, "_")),
         snippet: snippet || extract.slice(0, 420),
         ...(extract ? { text: extract } : {}),

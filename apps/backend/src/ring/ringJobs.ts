@@ -711,7 +711,7 @@ export function createRingJobs(events: Events) {
         const reply = String(plan.reply ?? "").trim();
         // A reply that claims the action already happened is never accepted
         // without a tool receipt. Clarifications / answers are delivered.
-        const claimsDone = /(i('ve| have)?\s+(sent|scheduled|booked|ordered|paid|created|deleted|posted|made|added)|has been (sent|scheduled|booked|ordered|paid|created|deleted|posted)|successfully (sent|scheduled|booked|ordered|paid|created|deleted|posted)|(is|was) (sent|scheduled|booked|ordered|paid|created|deleted|posted))/i.test(reply);
+        const claimsDone = /\b(i(\'ve| have)?\s+(sent|scheduled|booked|ordered|paid|created|deleted|posted|made|added)|has been (sent|scheduled|booked|ordered|paid|created|deleted|posted)|successfully (sent|scheduled|booked|ordered|paid|created|deleted|posted)|(is|was) (sent|scheduled|booked|ordered|paid|created|deleted|posted))\b/i.test(reply);
         if (claimsDone || (plan.needsTool && !looksLikeQuestion(reply))) {
           return fail(job, "I couldn’t confirm a supported action for this request. Nothing was sent or changed.", "UNSUPPORTED_ACTION");
         }
