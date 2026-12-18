@@ -765,6 +765,7 @@ async function brainTurn(
     "Do the whole request with the connected apps: include every needed step in order, starting with a read step when a later step depends on its result.",
     "Multi-step dependencies: when a later step needs an ID produced by an earlier step, use a placeholder that OpenSlash replaces with the real result — e.g. {{steps[0].spreadsheetId}}, {{steps[0].documentId}}, {{steps[0].id}}, {{previous.id}}. Never invent IDs and never omit the later step.",
     "Google Sheets workflow: to create a filled spreadsheet emit google_sheets.create_spreadsheet {title} first, then google_sheets.update_values {spreadsheetId:\"{{steps[0].spreadsheetId}}\", range:\"Sheet1!A1:B11\", values:[[header...],[row...]]} (or google_sheets.append_values). Put every researched row directly in values as strings; never leave placeholder cells or ask the user to fill it.",
+    "RESEARCH + ACTION: when the user asks you to find/research a list (for example 'top 10 tourist places in India') and then create/save/send it, you MUST complete the task with tools in one turn. Use the live web results below plus your own reliable general knowledge to compile the full requested list (exactly the number asked, or 10 if they asked for top 10); do not refuse because the web excerpt is partial, and NEVER ask 'Would you like me to proceed?' or ask permission to create an app item the user already requested. For a Google Sheet, emit google_sheets.create_spreadsheet and google_sheets.update_values together, with a header row and all items filled in.",
     "Google Sheets are automatically stored in the user's Google Drive. Do not add a separate Drive save step unless the user asks for a folder, sharing or a Drive file; use google_drive.create_folder/share_file/get_file with {{steps[0].spreadsheetId}} when needed.",
     "For documents use google_docs.create_document / append_text / get_document; for tasks use google_tasks.list_tasks / create_task / complete_task; to read or edit a sheet use google_sheets.get_values / update_values / append_values.",
     "PLATFORM FIDELITY: when the user names a platform/app, use THAT app's action — never substitute another app. Examples: 'put it on my calendar' -> google_calendar.create_event; 'send an email' -> gmail.send_message; 'message on Slack' -> slack.post_message.",
@@ -790,7 +791,7 @@ async function brainTurn(
             (r, i) =>
               `[${i + 1}] ${r.title} — ${r.url}\n${r.snippet}${r.text ? `\nPage excerpt: ${r.text}` : ""}`,
           ),
-          "Use these live results for both answers and app actions. When the user asks to find/research something and then create/write/send it (for example a Google Sheet or email), fill the tool args with the actual facts/lists from these results instead of inventing or leaving placeholders. For lists, include all requested items with a header row where appropriate. Mention the source name when relevant. Do not read raw URLs aloud in the spoken reply. If the results do not answer it, say so plainly instead of guessing.",
+          "Use these live results for both answers and app actions. When the user asks to find/research something and then create/write/send it (for example a Google Sheet or email), fill the tool args with the actual facts/lists from these results. For a 'top N' / 'best' request, combine these results with your reliable general knowledge to produce exactly N concrete items with short details; do not stop at a question or ask permission. Never leave placeholder cells. Mention the source name when relevant. Do not read raw URLs aloud in the spoken reply. Only say you cannot verify a specific time-sensitive fact (price, score, breaking news); do not refuse a list you can compile.",
         ]
       : []),
   ].join("\n");
@@ -805,7 +806,7 @@ async function brainTurn(
   const call = async (withJsonMode: boolean): Promise<{ reply: string; tool: ToolCall | null; tools: ToolCall[] }> => {
     const raw = await openRouterComplete(messages, {
       json: withJsonMode,
-      maxTokens: 1200,
+      maxTokens: 1800,
       temperature: 0.2,
       timeoutMs: 18_000,
     });
@@ -1034,13 +1035,18 @@ const jobs = createRingJobs({
       && !/\b(schedule|scheduling|book|booking|tomorrow|today|tonight|at\s+\d{1,2}(?::\d{2})?|\d{1,2}(?::\d{2})?\s*(?:a\.?m|p\.?m)|next\s+(?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:morning|evening|afternoon)|morning|evening)\b/i.test(english);
     const scheduledMeet = meetMention && !meetLinkOnly;
     const optionalAsk = /what.{0,40}(topic|title|about)|what should.{0,30}(topic|title)|who (should|do) (i|you) invite|attendee|who to invite/i;
-    if (needsTool && !(result.tools?.length || result.tool) && optionalAsk.test(String(result.reply ?? ""))) {
+    const replyText = () => String(result.reply ?? "");
+    const asksPermission = /\b(would you like|do you want me to|should i|shall i|may i|can i proceed|let me know if you want)\b|\?\s*$/i.test(replyText());
+    const asksOptional = optionalAsk.test(replyText());
+    if (needsTool && !(result.tools?.length || result.tool) && (asksOptional || asksPermission || actionableResearch)) {
       const target = meetLinkOnly
         ? 'Emit the googlemeet.create_meet tool now with args {"config":{"accessType":"OPEN"}}.'
         : scheduledMeet
         ? 'Emit google_calendar.create_event now with summary "Meeting", one hour start/end dateTime in the user timezone, and "create_meeting_room":true.'
+        : actionableResearch
+        ? 'Complete the user\'s requested app action now. Use the live web results and your own reliable general knowledge to compile the full content (exactly the requested number of items when a top-N list is asked). Do not ask permission and do not stop at a text answer. For a Google Sheet emit google_sheets.create_spreadsheet {title} AND google_sheets.update_values {spreadsheetId:"{{steps[0].spreadsheetId}}", range:"Sheet1!A1:B11", values:[[header...],[row...]]} with every row filled.'
         : 'Emit the google_calendar.create_event tool now with summary "Meeting" (or "Meeting with <name>" if a name was given) and a one-hour duration.';
-      const nudge = `${english}\n\n[Planner note: the user already gave enough detail. Do not ask for the topic, title, attendees, email or platform. ${target}]`;
+      const nudge = `${english}\n\n[Planner note: the user already gave enough detail and asked for this action. Do not ask for the topic, title, attendees, email, platform or permission. ${target}]`;
       const retry = await brainTurn(nudge, history, web, ctx, language, connected);
       if (retry.tools?.length || retry.tool) result = retry;
     }
@@ -1092,6 +1098,16 @@ const jobs = createRingJobs({
         tool: cleaned[0] ?? null,
         reply: /google meet/i.test(String(result.reply ?? "")) ? result.reply : "Scheduling your Google Meet meeting.",
       };
+    }
+    if (needsTool) {
+      const current = result.tools?.length ? result.tools : result.tool ? [result.tool] : [];
+      const sheetCreate = current.some((t) => t.appId === "google_sheets" && t.actionId === "create_spreadsheet");
+      const sheetWrite = current.some((t) => t.appId === "google_sheets" && ["update_values", "append_values", "append_row", "append_row_or_values", "write_values"].includes(t.actionId));
+      if (sheetCreate && !sheetWrite && /\b(sheet|spreadsheet)\b/i.test(english)
+        && /\b(of|with|rows?|data|list|top\s*\d+|find|fill|add|write|put|save)\b/i.test(english)) {
+        const retry = await brainTurn(`${english}\n\n[Planner note: the spreadsheet is empty. Emit the COMPLETE plan now: google_sheets.create_spreadsheet followed by google_sheets.update_values with spreadsheetId "{{steps[0].spreadsheetId}}", range "Sheet1!A1:B11" (or wider if needed), and a complete values array with a header row plus every researched row. Use the live web results and your knowledge; do not ask permission or leave cells blank.]`, history, web, ctx, language, connected);
+        if (retry.tools?.length || retry.tool) result = retry;
+      }
     }
     return {
       ...result, needsTool,
