@@ -43,6 +43,8 @@ export interface Progress {
   plan?: ToolCall[];
   stepIndex?: number;
   receipts?: Array<{ appId: string; actionId: string; summary: string }>;
+  /** Verified results of each completed step, used to resolve placeholders in later steps. */
+  stepResults?: unknown[];
   appId?: string;
   actionId?: string;
   args?: Record<string, unknown>;
@@ -236,8 +238,8 @@ function confirmationText(tool: ToolCall, result: unknown): { english: string; h
         }).format(new Date(ms));
       } catch { when = rawStart; }
     } else if (rawStart) when = rawStart;
-    const english = `Google Meet scheduled: ${title}${when ? " — " + when : ""}.${link ? " Join: " + link : ""}`;
-    return { english, hint: "Google Meet meeting scheduled on the user's calendar with a Meet link.", link };
+    const english = `Scheduled on Google Calendar: ${title}${when ? " — " + when : ""}.${link ? " Google Meet link: " + link : ""}`;
+    return { english, hint: "Meeting scheduled on the user's Google Calendar with a Google Meet link.", link };
   }
   const english = appLabel(tool.appId) + " confirmed: " + actionLabel(tool) + "." + (link ? " Join: " + link : "");
   return { english, hint: `${appLabel(tool.appId)} completed "${actionLabel(tool)}" for the user.`, link };
@@ -352,6 +354,177 @@ function approvalIntent(text: string): boolean | null {
   return null;
 }
 
+function normKey(value: string): string {
+  return value.replace(/[^a-z0-9]/gi, "").toLowerCase();
+}
+
+function deepFindKey(value: unknown, key: string, depth = 0): unknown {
+  if (depth > 8 || value == null) return undefined;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = deepFindKey(item, key, depth + 1);
+      if (found !== undefined && found !== null && found !== "") return found;
+    }
+    return undefined;
+  }
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    const wanted = normKey(key);
+    for (const k of Object.keys(obj)) {
+      if (normKey(k) === wanted) {
+        const v = obj[k];
+        if (v !== undefined && v !== null && v !== "" && (typeof v !== "object" || Array.isArray(v))) return v;
+      }
+    }
+    for (const v of Object.values(obj)) {
+      const found = deepFindKey(v, key, depth + 1);
+      if (found !== undefined && found !== null && found !== "") return found;
+    }
+  }
+  return undefined;
+}
+
+function lookupPath(root: unknown, path: string): unknown {
+  let cur: unknown = root;
+  const parts = path.replace(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean);
+  for (const part of parts) {
+    if (cur == null) return undefined;
+    if (Array.isArray(cur)) {
+      cur = cur[Number(part)];
+    } else if (typeof cur === "object") {
+      const obj = cur as Record<string, unknown>;
+      if (part in obj) cur = obj[part];
+      else {
+        const wanted = normKey(part);
+        const foundKey = Object.keys(obj).find((k) => normKey(k) === wanted);
+        if (!foundKey) return undefined;
+        cur = obj[foundKey];
+      }
+    } else return undefined;
+  }
+  return cur;
+}
+
+/** Resolve {{steps[0].spreadsheetId}}, {{previous.id}}, {{step1.spreadsheetId}} or {{spreadsheetId}}. */
+function resolveExpression(expr: string, results: unknown[]): unknown {
+  const raw = expr.trim();
+  if (!raw || !results.length) return undefined;
+  const normalized = raw.replace(/\[(\d+)\]/g, ".$1").replace(/\s+/g, "");
+  let m = normalized.match(/^(?:steps?|results?)\.?(?:step)?(\d+)(?:\.(.*))?$/i);
+  if (m) {
+    const idx = Number(m[1]);
+    const rest = m[2] ?? "";
+    const target = results[idx];
+    return rest ? lookupPath(target, rest) : target;
+  }
+  m = normalized.match(/^(?:previous|prev|last)(?:\.(.*))?$/i);
+  if (m) {
+    const target = results[results.length - 1];
+    return m[1] ? lookupPath(target, m[1]) : target;
+  }
+  m = normalized.match(/^(?:result|output|data)(?:\.(.*))?$/i);
+  if (m) {
+    const target = results[results.length - 1];
+    const rest = m[1] ?? "";
+    if (!rest) return target;
+    const direct = lookupPath(target, rest);
+    return direct !== undefined ? direct : deepFindKey(target, rest.split(".").pop() || rest);
+  }
+  // Bare key: search previous results newest-first.
+  const tail = normalized.split(".").filter(Boolean).pop() || normalized;
+  for (let i = results.length - 1; i >= 0; i--) {
+    const hit = deepFindKey(results[i], tail);
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}
+
+function resolveArgs<T>(value: T, results: unknown[]): T {
+  if (!results.length) return value;
+  if (typeof value === "string") {
+    const exact = value.match(/^\{\{\s*([^{}]+?)\s*\}\}$/);
+    if (exact) {
+      const resolved = resolveExpression(exact[1] ?? "", results);
+      return (resolved === undefined ? value : resolved) as T;
+    }
+    if (!value.includes("{{")) return value;
+    return value.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (whole, expr: string) => {
+      const resolved = resolveExpression(expr, results);
+      if (resolved === undefined || resolved === null) return whole;
+      return typeof resolved === "object" ? JSON.stringify(resolved) : String(resolved);
+    }) as T;
+  }
+  if (Array.isArray(value)) return value.map((item) => resolveArgs(item, results)) as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) out[k] = resolveArgs(v, results);
+    return out as T;
+  }
+  return value;
+}
+
+function badValue(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return !value.trim() || /\{\{|\}\}/.test(value);
+  return false;
+}
+
+function latestId(results: unknown[], keys: string[]): string {
+  for (let i = results.length - 1; i >= 0; i--) {
+    for (const key of keys) {
+      const found = deepFindKey(results[i], key);
+      if (typeof found === "string" && found.trim() && !/\{\{|\}\}/.test(found)) return found.trim();
+      if (typeof found === "number") return String(found);
+    }
+  }
+  return "";
+}
+
+/** Fill placeholders and common IDs (spreadsheetId/documentId/fileId/tasklistId) from earlier steps. */
+function prepareStepArgs(tool: ToolCall, results: unknown[]): Record<string, unknown> {
+  let args = resolveArgs(tool.args ?? {}, results) as Record<string, unknown>;
+  const setIfMissing = (keys: string[], value: string) => {
+    if (!value) return;
+    const has = keys.some((k) => !badValue(args[k]));
+    if (!has) args = { ...args, [keys[0]!]: value };
+  };
+  if (tool.appId === "google_sheets") {
+    if (["get_spreadsheet", "get_values", "append_values", "update_values", "append_row", "append_row_or_values", "write_values"].includes(tool.actionId)) {
+      const current = !badValue(args.spreadsheetId) ? String(args.spreadsheetId)
+        : !badValue(args.spreadsheet_id) ? String(args.spreadsheet_id) : "";
+      if (!current) {
+        const id = latestId(results, ["spreadsheetId", "spreadsheet_id"]);
+        if (id) {
+          args = { ...args, spreadsheetId: id };
+          if (tool.actionId === "get_spreadsheet") delete args.spreadsheetId;
+          args.spreadsheetId = id;
+        }
+      }
+    }
+  }
+  if (tool.appId === "google_docs") {
+    if (["get_document", "append_text", "append_content", "update_document", "read_document"].includes(tool.actionId)) {
+      setIfMissing(["documentId", "document_id", "id"], latestId(results, ["documentId", "document_id", "id"]));
+    }
+  }
+  if (tool.appId === "google_drive") {
+    if (["get_file", "share_file", "delete_file", "export_file"].includes(tool.actionId)) {
+      setIfMissing(["fileId", "file_id", "id"], latestId(results, ["fileId", "file_id", "spreadsheetId", "spreadsheet_id", "id"]));
+    }
+  }
+  if (tool.appId === "google_tasks") {
+    if (["list_tasks", "create_task", "complete_task", "delete_task", "update_task"].includes(tool.actionId)) {
+      const current = !badValue(args.tasklistId) ? String(args.tasklistId)
+        : !badValue(args.tasklist_id) ? String(args.tasklist_id) : "";
+      if (!current) {
+        const id = latestId(results, ["tasklistId", "tasklist_id", "taskListId"]) || "@default";
+        args = { ...args, tasklistId: id };
+      }
+    }
+  }
+  return args;
+}
+
 export function createRingJobs(events: Events) {
   function save(job: Job, phase: string, status: string, summary = "", error = "") {
     const { id, userId, progress } = job;
@@ -388,6 +561,8 @@ export function createRingJobs(events: Events) {
     const app = appLabel(tool.appId);
     const message = code === "NOT_CONNECTED" ? "Connect " + app + " to continue."
       : code.startsWith("AUTH_") ? "Reconnect " + app + " to continue."
+      : code === "UNSUPPORTED_ACTION" ? app + " is connected, but that action isn't supported yet."
+      : code === "PERMISSION_DENIED" ? "Reconnect " + app + " to grant the permission needed for that action."
       : code === "VALIDATION_ERROR" ? "Check the details in your request and try again."
       : total > 1 ? "Step " + (index + 1) + " of " + total + " could not be confirmed by " + app + ". Check the app before trying again."
       : "Your action could not be confirmed by " + app + ". Check the app before trying again.";
@@ -406,7 +581,8 @@ export function createRingJobs(events: Events) {
     if (!receipt.success) return stepFailure(job, tool, receipt, index, plan.length);
     inTransaction(() => save(job, "verifying", "running"));
     if (!isConfirmed(tool, receipt)) return fail(job, "The app did not confirm the result. Check it before retrying.", "UNVERIFIED");
-    p.result = safeReceipt(receipt.result);
+    const completeResult = safeReceipt(receipt.result);
+    p.result = completeResult;
     p.verified = true;
     const { english, hint, link } = confirmationText(tool, receipt.result);
     let summary = await events.localize(job.userId, p.language, english, hint).catch(() => english);
@@ -434,7 +610,11 @@ export function createRingJobs(events: Events) {
     const plan = p.plan ?? [];
     while ((p.stepIndex ?? 0) < plan.length) {
       const index = p.stepIndex ?? 0;
-      const tool = plan[index]!;
+      const rawTool = plan[index]!;
+      const resolvedArgs = prepareStepArgs(rawTool, p.stepResults ?? []);
+      const tool: ToolCall = { ...rawTool, args: resolvedArgs };
+      plan[index] = tool;
+      p.plan = plan;
       const action = CATALOG_ACTIONS[tool.appId]?.actions.find(a => a.id === tool.actionId);
       if (!action) return fail(job, "This action isn’t available yet.", "UNSUPPORTED_ACTION");
       const needsPaymentApproval = action.method !== "GET" && requiresPaymentApproval(tool);
@@ -478,7 +658,9 @@ export function createRingJobs(events: Events) {
       if (!isConfirmed(tool, receipt)) {
         return fail(job, "The app did not confirm the result. Check it before retrying.", "UNVERIFIED");
       }
-      p.result = safeReceipt(receipt.result);
+      const stepResult = safeReceipt(receipt.result);
+      p.result = stepResult;
+      p.stepResults = [...(p.stepResults ?? []), stepResult];
       p.verified = true;
       const { english: stepEnglish } = confirmationText(tool, receipt.result);
       p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId, summary: stepEnglish }];
@@ -553,7 +735,8 @@ export function createRingJobs(events: Events) {
         if (JSON.stringify(args) !== JSON.stringify(candidate.args) || JSON.stringify(args).length > 16_000) {
           return fail(job, "Remove credentials or sensitive account details from your request.", "VALIDATION_ERROR");
         }
-        if (candidate.appId === "gmail" && candidate.actionId === "send_message" && !gmailInput(args)) {
+        const hasPlaceholder = JSON.stringify(args).includes("{{");
+        if (candidate.appId === "gmail" && candidate.actionId === "send_message" && !hasPlaceholder && !gmailInput(args)) {
           return fail(job, "Include the recipient’s email address and message.", "VALIDATION_ERROR");
         }
         steps.push({ appId: candidate.appId, actionId: candidate.actionId, args });

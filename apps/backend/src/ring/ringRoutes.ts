@@ -421,18 +421,135 @@ async function fetchPageText(url: string): Promise<string> {
   }
 }
 
+const WIKI_UA = "OpenSlashAssistant/1.0 (https://openslash.app; support@openslash.app)";
+
+function wikiQuery(query: string): string {
+  const simplified = query
+    .replace(/['’]s\b/gi, " ")
+    .replace(/\b(top|best)\s+\d+\b/gi, " ")
+    .replace(/\b(in|around)\s+the\s+world\b/gi, " ")
+    .replace(/\b(list|please|find|search|for|the|of|places?)\b/gi, " ")
+    .replace(/[^a-zA-Z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (simplified || query).slice(0, 160);
+}
+
+/** Pull accurate encyclopedic context from Wikipedia's public API. */
+async function searchWikipedia(query: string, limit = 2): Promise<WebSource[]> {
+  try {
+    const wq = wikiQuery(query);
+    const searchUrl = "https://en.wikipedia.org/w/rest.php/v1/search/page?q=" + encodeURIComponent(wq) + "&limit=5";
+    const res = await fetch(searchUrl, { headers: { "User-Agent": WIKI_UA, Accept: "application/json" }, signal: AbortSignal.timeout(7000) });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { pages?: Array<{ key?: string; title?: string; excerpt?: string; description?: string }> };
+    const mediaQuery = /(film|movie|song|album|tv series|web series|game)/i.test(query);
+    const hits = (data.pages ?? [])
+      .filter((p) => p.title || p.key)
+      .filter((p) => mediaQuery || !/(film|movie|song|album|tv series|web series|video game)/i.test(`${p.title ?? ""} ${p.description ?? ""} ${p.excerpt ?? ""}`))
+      .slice(0, 4);
+    if (!hits.length) return [];
+    const titles = hits.map((p) => p.title || p.key || "").filter(Boolean).slice(0, 3);
+    if (!titles.length) return [];
+    const extractUrl = "https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exsectionformat=plain&redirects=1&exlimit=max&format=json&utf8=1&origin=*&titles=" + encodeURIComponent(titles.join("|"));
+    const eres = await fetch(extractUrl, { headers: { "User-Agent": WIKI_UA, Accept: "application/json" }, signal: AbortSignal.timeout(7000) });
+    const edata = eres.ok ? ((await eres.json().catch(() => ({}))) as { query?: { pages?: Record<string, { title?: string; extract?: string }> } }) : {};
+    const byTitle = new Map<string, { title: string; extract: string }>();
+    for (const page of Object.values(edata.query?.pages ?? {})) {
+      if (page?.title) byTitle.set(page.title.toLowerCase(), { title: page.title, extract: String(page.extract ?? "") });
+    }
+    const out: WebSource[] = [];
+    for (const hit of hits) {
+      const title = hit.title || hit.key || "";
+      if (!title) continue;
+      const page = byTitle.get(title.toLowerCase());
+      const snippet = decodeHtml(hit.excerpt ?? hit.description ?? "").slice(0, 420);
+      const extract = (page?.extract ?? "").replace(/\n{2,}/g, "\n").trim().slice(0, 2400);
+      if (!snippet && !extract) continue;
+      out.push({
+        title: "Wikipedia — " + (page?.title ?? title.replace(/_/g, " ")),
+        url: "https://en.wikipedia.org/wiki/" + encodeURIComponent((hit.key || title).replace(/ /g, "_")),
+        snippet: snippet || extract.slice(0, 420),
+        ...(extract ? { text: extract } : {}),
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Fresh headlines from Google News RSS for time-sensitive searches. */
+async function searchGoogleNews(query: string, limit = 3): Promise<WebSource[]> {
+  try {
+    const url = "https://news.google.com/rss/search?q=" + encodeURIComponent(query.slice(0, 200)) + "&hl=en-IN&gl=IN&ceid=IN:en";
+    const res = await fetch(url, { headers: { "User-Agent": WEB_UA, Accept: "application/rss+xml,application/xml,text/xml" }, signal: AbortSignal.timeout(7000) });
+    if (!res.ok) return [];
+    const xml = await res.text();
+    const items = [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].slice(0, limit + 3);
+    const out: WebSource[] = [];
+    for (const m of items) {
+      const block = m[1] ?? "";
+      const title = decodeHtml(block.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? "").trim();
+      const link = decodeHtml(block.match(/<link>([\s\S]*?)<\/link>/)?.[1] ?? "").trim();
+      const pub = decodeHtml(block.match(/<pubDate>([\s\S]*?)<\/pubDate>/)?.[1] ?? "").trim();
+      const desc = decodeHtml(block.match(/<description>([\s\S]*?)<\/description>/)?.[1] ?? "").replace(/<[^>]+>/g, " ").trim();
+      if (!title || !/^https?:\/\//.test(link)) continue;
+      const when = pub && Date.parse(pub) ? new Date(pub).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "";
+      out.push({
+        title: title.slice(0, 180),
+        url: link.slice(0, 400),
+        snippet: [when, desc].filter(Boolean).join(" · ").slice(0, 420),
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Strip app-action instructions so web search sees only the research query. */
+function webQueryForCommand(text: string): string {
+  let q = " " + text.replace(/\b(do one thing|please|kindly|just)\b/gi, " ") + " ";
+  const start = q.search(/\b(find|search(?:\s+for)?|look\s*up|research|top\s+\d+|best\s+\w+|latest|current)\b/i);
+  if (start > 0) q = q.slice(start);
+  q = q.replace(/\s+(and\s+)?(then\s+)?(just\s+)?(make|create|build|write|put|add|save|store|export|upload|send|email|mail|share|post|schedule|set up|update)\b[\s\S]*$/i, " ");
+  q = q.replace(/\b(into|in|to|on)\s+(my|a|an|the)?\s*(google\s*)?(sheet|spreadsheet|drive|doc|document|calendar|email|mail|whatsapp|slack|notion)\b[\s\S]*$/i, " ");
+  q = q.replace(/\b(from the web|on the web|online|right now)\b/gi, " ");
+  return q.replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
 /** Keyless live search (DuckDuckGo HTML) + page excerpts for the top hits. */
 export async function searchWeb(query: string, limit = 5): Promise<WebSource[]> {
   const q = query.trim().slice(0, 300);
   if (!q) return [];
   const cached = WEB_CACHE.get(q);
   if (cached && Date.now() - cached.at < 300_000) return cached.results.slice(0, limit);
+  const newsIntent = /\b(news|latest|current|currently|today|tonight|this week|price|score|weather|who won|trending|recent|update|2025|2026)\b/i.test(q);
+  const wikiPromise = searchWikipedia(q, 2).catch(() => [] as WebSource[]);
+  const newsPromise = searchGoogleNews(q, 2).catch(() => [] as WebSource[]);
+  const finish = async (base: WebSource[]): Promise<WebSource[]> => {
+    const [wiki, news] = await Promise.all([wikiPromise, newsPromise]);
+    const merged: WebSource[] = [...base];
+    const add = (item: WebSource) => {
+      if (!item.url || merged.some((r) => r.url === item.url || r.title === item.title)) return;
+      merged.push(item);
+    };
+    if (newsIntent) for (const n of news) add(n);
+    for (const w of wiki) add(w);
+    for (const n of news) add(n);
+    return merged.slice(0, limit);
+  };
   try {
     const res = await fetch("https://html.duckduckgo.com/html/?q=" + encodeURIComponent(q), {
       headers: { "User-Agent": WEB_UA, Accept: "text/html", "Accept-Language": "en-US,en;q=0.9" },
       signal: AbortSignal.timeout(9000),
     });
-    if (!res.ok) return [];
+    if (!res.ok) {
+      return finish([]);
+    }
     const html = await res.text();
     const anchors: Array<{ idx: number; url: string; title: string }> = [];
     const anchorRe = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
@@ -454,21 +571,22 @@ export async function searchWeb(query: string, limit = 5): Promise<WebSource[]> 
         url: a.url.slice(0, 400),
         snippet: (sn?.text ?? "").slice(0, 400),
       });
-      if (results.length >= 5) break;
+      if (results.length >= 4) break;
     }
     const top = results.slice(0, 2);
     const texts = await Promise.all(top.map((r) => fetchPageText(r.url)));
     top.forEach((r, i) => {
       if (texts[i]) r.text = texts[i];
     });
-    WEB_CACHE.set(q, { at: Date.now(), results });
+    const merged = await finish(results);
+    WEB_CACHE.set(q, { at: Date.now(), results: merged });
     if (WEB_CACHE.size > 100) {
       const oldest = WEB_CACHE.keys().next().value;
       if (oldest) WEB_CACHE.delete(oldest);
     }
-    return results.slice(0, limit);
+    return merged;
   } catch {
-    return [];
+    return finish([]);
   }
 }
 
@@ -631,6 +749,10 @@ async function brainTurn(
     "Never ask the user for their time zone. If a place genuinely matters and is unknown, ask for the country or city only.",
     "Answer general questions (prices, scores, news, meanings, facts, calculations, advice) yourself with your intelligence. For anything that changes over time or must be current, rely on the LIVE WEB RESULTS below and state the figure and source; if the results are missing or unclear, say plainly that you could not verify it instead of guessing.",
     "Do the whole request with the connected apps: include every needed step in order, starting with a read step when a later step depends on its result.",
+    "Multi-step dependencies: when a later step needs an ID produced by an earlier step, use a placeholder that OpenSlash replaces with the real result — e.g. {{steps[0].spreadsheetId}}, {{steps[0].documentId}}, {{steps[0].id}}, {{previous.id}}. Never invent IDs and never omit the later step.",
+    "Google Sheets workflow: to create a filled spreadsheet emit google_sheets.create_spreadsheet {title} first, then google_sheets.update_values {spreadsheetId:\"{{steps[0].spreadsheetId}}\", range:\"Sheet1!A1:B11\", values:[[header...],[row...]]} (or google_sheets.append_values). Put every researched row directly in values as strings; never leave placeholder cells or ask the user to fill it.",
+    "Google Sheets are automatically stored in the user's Google Drive. Do not add a separate Drive save step unless the user asks for a folder, sharing or a Drive file; use google_drive.create_folder/share_file/get_file with {{steps[0].spreadsheetId}} when needed.",
+    "For documents use google_docs.create_document / append_text / get_document; for tasks use google_tasks.list_tasks / create_task / complete_task; to read or edit a sheet use google_sheets.get_values / update_values / append_values.",
     "PLATFORM FIDELITY: when the user names a platform/app, use THAT app's action — never substitute another app. Examples: 'put it on my calendar' -> google_calendar.create_event; 'send an email' -> gmail.send_message; 'message on Slack' -> slack.post_message.",
     "Scheduling a meeting on Google Meet at a date/time: emit google_calendar.create_event with summary, start:{dateTime}, end:{dateTime} (local offset) and \"create_meeting_room\":true. Google Meet scheduled meetings live on Google Calendar with a Meet conference link; the notification is shown as Google Meet. Never use googlemeet.create_meet for a scheduled meeting.",
     "Only when the user asks for just a Google Meet link/space with no day or time ('create a meet link', 'start a Google Meet'), emit googlemeet.create_meet with args {\"config\":{\"accessType\":\"OPEN\"}}.",
@@ -654,7 +776,7 @@ async function brainTurn(
             (r, i) =>
               `[${i + 1}] ${r.title} — ${r.url}\n${r.snippet}${r.text ? `\nPage excerpt: ${r.text}` : ""}`,
           ),
-          "Answer general questions using these results. Mention the source name when relevant. Do not read raw URLs aloud in the spoken reply. If the results do not answer it, say so plainly instead of guessing.",
+          "Use these live results for both answers and app actions. When the user asks to find/research something and then create/write/send it (for example a Google Sheet or email), fill the tool args with the actual facts/lists from these results instead of inventing or leaving placeholders. For lists, include all requested items with a header row where appropriate. Mention the source name when relevant. Do not read raw URLs aloud in the spoken reply. If the results do not answer it, say so plainly instead of guessing.",
         ]
       : []),
   ].join("\n");
@@ -865,22 +987,36 @@ const jobs = createRingJobs({
     // Every language is normalized to clear English before planning; the
     // response language stays the user's detected language.
     const english = await englishTranscript(text);
+    const hasActionVerb = /\b(make|create|build|write|save|store|send|email|mail|schedule|book|order|pay|buy|post|share|upload|add|update|delete|put|export|set up|remind)\b/i.test(english);
+    const actionAfterResearch = /\b(find|search(?:\s+for)?|look\s*up|research|get)\b[\s\S]+\b(and|then)\b[\s\S]+\b(make|create|build|write|save|store|send|email|mail|share|upload|post|add|put|schedule)\b/i.test(english);
     const needsTool = looksLikeActionCommand(english)
-      || /^(?:can|could|would) you (?:please )?(?:send|buy|pay|order|book|schedule|post|transfer|create|delete)\b/i.test(english);
+      || /^(?:can|could|would) you (?:please )?(?:send|buy|pay|order|book|schedule|post|transfer|create|delete)\b/i.test(english)
+      || actionAfterResearch
+      || (/^(?:do one thing|i want you to|i need you to|help me)\b/i.test(english.trim()) && hasActionVerb);
     // Never send private commands, messages or account lookups to public search.
     const privateLike = /@|\b(?:my|our|me|account|email|phone|address|messages|calendar|contacts|inbox|password|token)\b/i.test(english);
-    const general = !needsTool && !isSmallTalk(english) && isQuestionLike(english) && !privateLike;
+    const researchIntent = /\b(find|search|look\s*up|research|top\s*\d+|best\s+\w+|list of|latest|current|today|tonight|news|price|weather|score|who won|trending|tourist|places to visit|nearby|compare|review|ranked|most popular|2025|2026)\b/i.test(english);
+    const cleanQuery = webQueryForCommand(english);
+    const privateQuery = /@|\b(?:my|our|me|account|email|phone|address|messages|inbox|password|token|calendar|contacts|drive|sheet|spreadsheet|task|note|file)\b/i.test(cleanQuery);
+    const actionableResearch = needsTool && researchIntent && cleanQuery.length >= 3 && !privateQuery && !isSmallTalk(english);
+    const general = !needsTool && !isSmallTalk(english) && (isQuestionLike(english) || researchIntent) && !privateLike;
     // Follow-ups like "what's the price of that?" search with the previous request.
     const previous = [...history].reverse().find(m => m.role === "user")?.text.trim() ?? "";
     const shortFollowUp = general && previous && english.trim().split(/\s+/).length <= 9
       && /\b(it|that|this|those|these|them|they|he|she|its|their|one|answer|price|cost|meaning|definition)\b/i.test(english);
-    const web = general ? await searchWeb(shortFollowUp ? `${previous.slice(0, 180)} ${english}`.trim() : english) : [];
+    const web = (general || actionableResearch)
+      ? await searchWeb(
+          actionableResearch ? cleanQuery
+            : shortFollowUp ? `${previous.slice(0, 180)} ${english}`.trim()
+            : english,
+        )
+      : [];
     const connected = await connectedAppNames(userId);
     let result = await brainTurn(english, history, web, ctx, language, connected);
-    const meetMention = /\b(google\s*meet|gmeet|meet\s*link|on\s+(?:google\s*)?meet|via\s+(?:google\s*)?meet)\b/i.test(english)
+    const meetMention = /\b(google\s*meets?|gmeet|meet\s*link|on\s+(?:google\s*)?meets?|via\s+(?:google\s*)?meets?)\b/i.test(english)
       && !/^(what|who|how|why|is|are|does|do|explain|tell)\b/i.test(english.trim());
     const meetLinkOnly = meetMention
-      && /\b(link|create\s+(?:a\s+)?(?:google\s*)?meet|start\s+(?:a\s+)?(?:google\s*)?meet|open\s+(?:a\s+)?(?:google\s*)?meet|new\s+(?:google\s*)?meet|meet\s+space)\b/i.test(english)
+      && /\b(link|create\s+(?:a\s+)?(?:google\s*)?meets?|start\s+(?:a\s+)?(?:google\s*)?meets?|open\s+(?:a\s+)?(?:google\s*)?meets?|new\s+(?:google\s*)?meets?|meet\s+space)\b/i.test(english)
       && !/\b(schedule|scheduling|book|booking|tomorrow|today|tonight|at\s+\d{1,2}(?::\d{2})?|\d{1,2}(?::\d{2})?\s*(?:a\.?m|p\.?m)|next\s+(?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this\s+(?:morning|evening|afternoon)|morning|evening)\b/i.test(english);
     const scheduledMeet = meetMention && !meetLinkOnly;
     const optionalAsk = /what.{0,40}(topic|title|about)|what should.{0,30}(topic|title)|who (should|do) (i|you) invite|attendee|who to invite/i;
@@ -971,8 +1107,18 @@ function fallbackMeetEventArgs(english: string): Record<string, unknown> {
   const text = english.toLowerCase();
   const now = new Date();
   const cur = istParts(now);
+  const monthNames = ["january","february","march","april","may","june","july","august","september","october","november","december"];
+  let targetDate: { y: number; mo: number; d: number; explicitYear: boolean } | null = null;
+  const dm = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+(\d{4}))?\b/);
+  const md = text.match(/\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s+(\d{4}))?\b/);
+  if (dm) {
+    targetDate = { y: Number(dm[3] || cur.y), mo: monthNames.indexOf(dm[2] || "") + 1, d: Number(dm[1]), explicitYear: !!dm[3] };
+  } else if (md) {
+    targetDate = { y: Number(md[3] || cur.y), mo: monthNames.indexOf(md[1] || "") + 1, d: Number(md[2]), explicitYear: !!md[3] };
+  }
   let dayOffset: number | null = null;
-  if (/\bday after tomorrow\b/.test(text)) dayOffset = 2;
+  if (targetDate) dayOffset = null;
+  else if (/\bday after tomorrow\b/.test(text)) dayOffset = 2;
   else if (/\btomorrow\b/.test(text)) dayOffset = 1;
   else if (/\btoday\b|\btonight\b/.test(text)) dayOffset = 0;
   else {
@@ -1010,8 +1156,19 @@ function fallbackMeetEventArgs(english: string): Record<string, unknown> {
   }
   let target: Date;
   if (hour === null) {
-    const add = 60 - (now.getUTCMinutes() % 60) || 60;
-    target = new Date(Date.UTC(cur.y, cur.mo - 1, cur.d + (dayOffset ?? 0), cur.h, cur.mi + add) - IST_OFFSET_MS);
+    if (targetDate) {
+      hour = 9;
+      minute = 0;
+      target = new Date(Date.UTC(targetDate.y, targetDate.mo - 1, targetDate.d, hour, minute) - IST_OFFSET_MS);
+    } else {
+      const add = 60 - (now.getUTCMinutes() % 60) || 60;
+      target = new Date(Date.UTC(cur.y, cur.mo - 1, cur.d + (dayOffset ?? 0), cur.h, cur.mi + add) - IST_OFFSET_MS);
+    }
+  } else if (targetDate) {
+    target = new Date(Date.UTC(targetDate.y, targetDate.mo - 1, targetDate.d, hour, minute) - IST_OFFSET_MS);
+    if (!targetDate.explicitYear && target.getTime() <= now.getTime()) {
+      target = new Date(Date.UTC(targetDate.y + 1, targetDate.mo - 1, targetDate.d, hour, minute) - IST_OFFSET_MS);
+    }
   } else {
     target = new Date(Date.UTC(cur.y, cur.mo - 1, cur.d + (dayOffset ?? 0), hour, minute) - IST_OFFSET_MS);
     if ((dayOffset ?? 0) === 0 && target.getTime() <= now.getTime()) target = new Date(target.getTime() + 86400_000);

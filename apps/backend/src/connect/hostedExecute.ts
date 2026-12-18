@@ -81,6 +81,24 @@ function googleUnifiedCall(appId: string, actionId: string, input: Record<string
     GOOGLESHEETS_VALUES_GET: "GOOGLESUPER_VALUES_GET",
     GOOGLESHEETS_SPREADSHEETS_VALUES_APPEND: "GOOGLESUPER_SPREADSHEETS_VALUES_APPEND",
     GOOGLESHEETS_CREATE_GOOGLE_SHEET1: "GOOGLESUPER_CREATE_GOOGLE_SHEET1",
+    GOOGLESHEETS_VALUES_UPDATE: "GOOGLESUPER_VALUES_UPDATE",
+    GOOGLESHEETS_GET_SPREADSHEET_INFO: "GOOGLESUPER_GET_SPREADSHEET_INFO",
+    GOOGLEDOCS_CREATE_DOCUMENT: "GOOGLESUPER_CREATE_DOCUMENT",
+    GOOGLEDOCS_GET_DOCUMENT_BY_ID: "GOOGLESUPER_GET_DOCUMENT_BY_ID",
+    GOOGLEDOCS_INSERT_TEXT_ACTION: "GOOGLESUPER_INSERT_TEXT_ACTION",
+    GOOGLETASKS_LIST_TASK_LISTS: "GOOGLESUPER_LIST_TASK_LISTS",
+    GOOGLETASKS_LIST_TASKS: "GOOGLESUPER_LIST_TASKS",
+    GOOGLETASKS_INSERT_TASK: "GOOGLESUPER_INSERT_TASK",
+    GOOGLETASKS_PATCH_TASK: "GOOGLESUPER_PATCH_TASK",
+    GOOGLETASKS_DELETE_TASK: "GOOGLESUPER_DELETE_TASK",
+    GOOGLEDRIVE_GET_FILE_METADATA: "GOOGLESUPER_GET_FILE_METADATA",
+    GOOGLEDRIVE_FIND_FILE: "GOOGLESUPER_FIND_FILE",
+    GOOGLEDRIVE_CREATE_FOLDER: "GOOGLESUPER_CREATE_FOLDER",
+    GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE: "GOOGLESUPER_ADD_FILE_SHARING_PREFERENCE",
+    GOOGLEDRIVE_DELETE_FILE: "GOOGLESUPER_DELETE_FILE",
+    GOOGLEDRIVE_GET_ABOUT: "GOOGLESUPER_GET_ABOUT",
+    GOOGLEDRIVE_LIST_SHARED_DRIVES: "GOOGLESUPER_LIST_SHARED_DRIVES",
+    GOOGLECALENDAR_EVENTS_GET: "GOOGLESUPER_EVENTS_GET",
   };
   const unified = map[native.slug];
   if (!unified) return null;
@@ -237,6 +255,11 @@ export function buildHostedTool(
         }),
       };
     }
+    if (actionId === "get_event") {
+      const eventId = str(args.eventId ?? args.event_id ?? args.id);
+      if (!eventId) return null;
+      return { slug: "GOOGLECALENDAR_EVENTS_GET", args: clean({ event_id: eventId, calendar_id: str(args.calendarId) || "primary" }) };
+    }
     if (actionId === "delete_event") {
       const id = str(args.eventId ?? args.event_id ?? args.id);
       if (!id) return null;
@@ -279,39 +302,171 @@ export function buildHostedTool(
       if (!id) return null;
       return { slug: "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID", args: { message_id: id } };
     }
+    if (actionId === "trash_message") {
+      const id = str(args.id ?? args.messageId ?? args.message_id);
+      if (!id) return null;
+      return { slug: "GMAIL_MOVE_TO_TRASH", args: { message_id: id } };
+    }
+    if (actionId === "delete_message") {
+      const id = str(args.id ?? args.messageId ?? args.message_id);
+      if (!id) return null;
+      return { slug: "GMAIL_DELETE_MESSAGE", args: { message_id: id } };
+    }
+    if (actionId === "list_threads") {
+      return {
+        slug: "GMAIL_LIST_THREADS",
+        args: clean({ query: str(args.q ?? args.query) || undefined, max_results: num(args.maxResults) ?? 10 }),
+      };
+    }
+    if (actionId === "list_labels") return { slug: "GMAIL_LIST_LABELS", args: { user_id: "me" } };
+    if (actionId === "modify_message") {
+      const id = str(args.id ?? args.messageId ?? args.message_id);
+      if (!id) return null;
+      const labels = Array.isArray(args.labelIds) ? args.labelIds : Array.isArray(args.label_ids) ? args.label_ids : [];
+      return {
+        slug: "GMAIL_ADD_LABEL_TO_EMAIL",
+        args: clean({ message_id: id, label_ids: labels.length ? labels : undefined, add_label_ids: labels.length ? labels : undefined }),
+      };
+    }
+    if (actionId === "get_attachment") {
+      const id = str(args.id ?? args.messageId ?? args.message_id);
+      const attachmentId = str(args.attachmentId ?? args.attachment_id);
+      if (!id || !attachmentId) return null;
+      return { slug: "GMAIL_GET_ATTACHMENT", args: { message_id: id, attachment_id: attachmentId } };
+    }
     return null;
   }
   if (appId === "google_sheets") {
+    const spreadsheetId = str(args.spreadsheetId ?? args.spreadsheet_id ?? args.id ?? args.spreadsheet);
+    const range = str(args.range) || "Sheet1!A1";
+    const rows = Array.isArray(args.values) ? args.values
+      : Array.isArray(args.row) ? [args.row]
+      : Array.isArray(args.rows) ? args.rows : null;
     if (actionId === "get_values") {
-      const spreadsheetId = str(args.spreadsheetId ?? args.spreadsheet_id ?? args.id);
-      const range = str(args.range) || "A1:Z100";
       if (!spreadsheetId) return null;
-      return { slug: "GOOGLESHEETS_VALUES_GET", args: { spreadsheetId, range } };
+      return { slug: "GOOGLESHEETS_VALUES_GET", args: { spreadsheetId, range: str(args.range) || "A1:Z100" } };
+    }
+    if (actionId === "get_spreadsheet") {
+      if (!spreadsheetId) return null;
+      return { slug: "GOOGLESHEETS_GET_SPREADSHEET_INFO", args: { spreadsheet_id: spreadsheetId } };
     }
     if (actionId === "append_row" || actionId === "append_row_or_values" || actionId === "append_values") {
-      const spreadsheetId = str(args.spreadsheetId ?? args.spreadsheet_id ?? args.id);
-      const range = str(args.range) || "Sheet1!A:Z";
-      const rows = Array.isArray(args.values) ? args.values : Array.isArray(args.row) ? [args.row] : null;
       if (!spreadsheetId || !rows) return null;
       return {
         slug: "GOOGLESHEETS_SPREADSHEETS_VALUES_APPEND",
-        args: { spreadsheetId, range, valueInputOption: "USER_ENTERED", values: rows },
+        args: { spreadsheetId, range: str(args.range) || "Sheet1!A:Z", valueInputOption: "USER_ENTERED", values: rows },
+      };
+    }
+    if (actionId === "update_values" || actionId === "write_values") {
+      if (!spreadsheetId || !rows) return null;
+      return {
+        slug: "GOOGLESHEETS_VALUES_UPDATE",
+        args: { spreadsheet_id: spreadsheetId, range, value_input_option: "USER_ENTERED", values: rows },
       };
     }
     if (actionId === "create_spreadsheet") {
-      return { slug: "GOOGLESHEETS_CREATE_GOOGLE_SHEET1", args: clean({ title: str(args.title) || "Untitled sheet" }) };
+      return {
+        slug: "GOOGLESHEETS_CREATE_GOOGLE_SHEET1",
+        args: clean({
+          title: str(args.title ?? args.name) || "Untitled sheet",
+          folder_id: str(args.folderId ?? args.folder_id) || undefined,
+          folder_name: str(args.folderName ?? args.folder_name) || undefined,
+        }),
+      };
+    }
+    return null;
+  }
+  if (appId === "google_docs") {
+    const documentId = str(args.documentId ?? args.document_id ?? args.id);
+    if (actionId === "create_document" || actionId === "create") {
+      return {
+        slug: "GOOGLEDOCS_CREATE_DOCUMENT",
+        args: clean({
+          title: str(args.title ?? args.name) || "Untitled document",
+          text: str(args.text ?? args.content ?? args.body) || undefined,
+        }),
+      };
+    }
+    if (actionId === "get_document" || actionId === "read_document") {
+      if (!documentId) return null;
+      return { slug: "GOOGLEDOCS_GET_DOCUMENT_BY_ID", args: { id: documentId } };
+    }
+    if (actionId === "append_text" || actionId === "append_content" || actionId === "update_document") {
+      const text = str(args.text ?? args.content ?? args.body);
+      if (!documentId || !text) return null;
+      return {
+        slug: "GOOGLEDOCS_INSERT_TEXT_ACTION",
+        args: { document_id: documentId, text_to_insert: text, append_to_end: true },
+      };
+    }
+    return null;
+  }
+  if (appId === "google_tasks") {
+    const tasklistId = str(args.tasklistId ?? args.tasklist_id ?? args.listId ?? args.list_id) || "@default";
+    const taskId = str(args.taskId ?? args.task_id ?? args.id);
+    if (actionId === "list_task_lists") return { slug: "GOOGLETASKS_LIST_TASK_LISTS", args: {} };
+    if (actionId === "list_tasks") {
+      return {
+        slug: "GOOGLETASKS_LIST_TASKS",
+        args: clean({
+          tasklist_id: tasklistId,
+          maxResults: num(args.maxResults ?? args.limit) ?? 50,
+          showCompleted: args.showCompleted !== false,
+        }),
+      };
+    }
+    if (actionId === "create_task") {
+      const title = str(args.title ?? args.task ?? args.text);
+      if (!title) return null;
+      return {
+        slug: "GOOGLETASKS_INSERT_TASK",
+        args: clean({
+          tasklist_id: tasklistId,
+          title,
+          notes: str(args.notes ?? args.description) || undefined,
+          due: str(args.due ?? args.dueDate ?? args.due_date) || undefined,
+        }),
+      };
+    }
+    if (actionId === "complete_task" || actionId === "update_task") {
+      if (!taskId) return null;
+      return {
+        slug: "GOOGLETASKS_PATCH_TASK",
+        args: clean({
+          tasklist_id: tasklistId,
+          task_id: taskId,
+          title: str(args.title) || undefined,
+          notes: str(args.notes ?? args.description) || undefined,
+          due: str(args.due ?? args.dueDate ?? args.due_date) || undefined,
+          status: actionId === "complete_task" ? "completed" : str(args.status) || undefined,
+        }),
+      };
+    }
+    if (actionId === "delete_task") {
+      if (!taskId) return null;
+      return { slug: "GOOGLETASKS_DELETE_TASK", args: { tasklist_id: tasklistId, task_id: taskId } };
     }
     return null;
   }
   if (appId === "google_drive") {
+    const fileId = str(args.fileId ?? args.file_id ?? args.id);
     if (actionId === "list_files" || actionId === "search_files") {
       return {
-        slug: "GOOGLEDRIVE_LIST_FILES",
+        slug: actionId === "search_files" ? "GOOGLEDRIVE_FIND_FILE" : "GOOGLEDRIVE_LIST_FILES",
         args: clean({
           q: str(args.q ?? args.query) || undefined,
           pageSize: num(args.pageSize ?? args.maxResults) ?? 20,
         }),
       };
+    }
+    if (actionId === "get_file") {
+      if (!fileId) return null;
+      return { slug: "GOOGLEDRIVE_GET_FILE_METADATA", args: clean({ fileId, fields: str(args.fields) || undefined }) };
+    }
+    if (actionId === "create_folder") {
+      const name = str(args.name ?? args.title ?? args.folderName);
+      if (!name) return null;
+      return { slug: "GOOGLEDRIVE_CREATE_FOLDER", args: clean({ name, parent_id: str(args.parentId ?? args.parent_id) || undefined }) };
     }
     if (actionId === "create_file" || actionId === "create_text_file") {
       const file_name = str(args.name ?? args.fileName ?? args.title);
@@ -320,6 +475,32 @@ export function buildHostedTool(
       return {
         slug: "GOOGLEDRIVE_CREATE_FILE_FROM_TEXT",
         args: clean({ file_name, text_content: text_content || " ", mime_type: str(args.mimeType) || "text/plain" }),
+      };
+    }
+    if (actionId === "share_file") {
+      if (!fileId) return null;
+      const email = str(args.email ?? args.emailAddress ?? args.email_address);
+      return {
+        slug: "GOOGLEDRIVE_ADD_FILE_SHARING_PREFERENCE",
+        args: clean({
+          file_id: fileId,
+          role: str(args.role) || "writer",
+          type: str(args.type) || (email ? "user" : "anyone"),
+          email_address: email || undefined,
+        }),
+      };
+    }
+    if (actionId === "delete_file") {
+      if (!fileId) return null;
+      return { slug: "GOOGLEDRIVE_DELETE_FILE", args: { fileId } };
+    }
+    if (actionId === "list_drives") return { slug: "GOOGLEDRIVE_LIST_SHARED_DRIVES", args: {} };
+    if (actionId === "get_about") return { slug: "GOOGLEDRIVE_GET_ABOUT", args: {} };
+    if (actionId === "export_file") {
+      if (!fileId) return null;
+      return {
+        slug: "GOOGLEDRIVE_EXPORT_GOOGLE_WORKSPACE_FILE",
+        args: { fileId, mimeType: str(args.mimeType) || "application/pdf" },
       };
     }
     return null;
@@ -331,12 +512,42 @@ export function buildHostedTool(
       if (!channel || !text) return null;
       return { slug: "SLACK_CHAT_POST_MESSAGE", args: clean({ channel, text, markdown_text: text }) };
     }
-    if (actionId === "list_channels") return { slug: "SLACK_LIST_CHANNELS", args: {} };
+    if (actionId === "list_channels") return { slug: "SLACK_LIST_ALL_CHANNELS", args: clean({ limit: num(args.limit) ?? 100 }) };
+    if (actionId === "list_history") return { slug: "SLACK_FETCH_CONVERSATION_HISTORY", args: clean({ channel: str(args.channel ?? args.channelId ?? args.channel_id), limit: num(args.limit) ?? 20 }) };
+    if (actionId === "list_users") return { slug: "SLACK_LIST_ALL_USERS", args: clean({ limit: num(args.limit) ?? 100 }) };
+    if (actionId === "update_message") return { slug: "SLACK_CHAT_UPDATE", args: clean({ channel: str(args.channel), ts: str(args.ts), text: str(args.text) }) };
+    if (actionId === "delete_message") return { slug: "SLACK_DELETES_A_MESSAGE_FROM_A_CHAT", args: clean({ channel: str(args.channel), ts: str(args.ts) }) };
+    if (actionId === "invite_to_channel") return { slug: "SLACK_INVITE_USER_TO_CHANNEL", args: clean({ channel: str(args.channel), user: str(args.user) }) };
+    if (actionId === "open_conversation") return { slug: "SLACK_FIND_CHANNELS", args: clean({ query: str(args.query ?? args.channel ?? args.users) }) };
     return null;
   }
   if (appId === "notion") {
     if (actionId === "search") {
       return { slug: "NOTION_SEARCH_NOTION_PAGE", args: clean({ query: str(args.query ?? args.q) || undefined, page_size: num(args.pageSize) ?? 20 }) };
+    }
+    if (actionId === "get_page") {
+      const id = str(args.page_id ?? args.pageId ?? args.id);
+      return id ? { slug: "NOTION_RETRIEVE_PAGE", args: { page_id: id } } : null;
+    }
+    if (actionId === "create_page") {
+      return { slug: "NOTION_CREATE_NOTION_PAGE", args: clean({ parent: args.parent, properties: args.properties ?? args.title }) };
+    }
+    if (actionId === "get_database") {
+      const id = str(args.database_id ?? args.databaseId ?? args.id);
+      return id ? { slug: "NOTION_FETCH_DATABASE", args: { database_id: id } } : null;
+    }
+    if (actionId === "query_database") {
+      const id = str(args.database_id ?? args.databaseId ?? args.id);
+      return id ? { slug: "NOTION_QUERY_DATABASE", args: clean({ database_id: id, filter: args.filter, page_size: num(args.pageSize) ?? 20 }) } : null;
+    }
+    if (actionId === "list_users") return { slug: "NOTION_LIST_USERS", args: {} };
+    if (actionId === "get_block_children") {
+      const id = str(args.block_id ?? args.blockId ?? args.id);
+      return id ? { slug: "NOTION_FETCH_BLOCK_CONTENTS", args: { block_id: id } } : null;
+    }
+    if (actionId === "append_block_children") {
+      const id = str(args.block_id ?? args.blockId ?? args.id);
+      return id ? { slug: "NOTION_APPEND_BLOCK_CHILDREN", args: clean({ block_id: id, children: args.children }) } : null;
     }
     return null;
   }
@@ -418,8 +629,13 @@ export async function resolveHostedCall(args: {
     }
   }
   const built = buildHostedTool(args.appId, args.actionId, args.input);
-  if (!built) return { skip: true };
   const active = accounts.find((a) => aliases.includes(norm(a.toolkit)) && isActive(a));
+  if (!built) {
+    if (active) {
+      return { error: { code: "UNSUPPORTED_ACTION", message: `${args.appId} is connected, but that action is not supported yet` } };
+    }
+    return { skip: true };
+  }
   if (!active) return { skip: true };
   return {
     call: {
