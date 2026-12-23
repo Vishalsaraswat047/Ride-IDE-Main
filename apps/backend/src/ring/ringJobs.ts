@@ -134,9 +134,16 @@ function isScheduledMeet(tool: ToolCall): boolean {
 }
 
 /** Structured notification type the app's card engine renders. */
-function notificationTypeFor(tool: ToolCall, pending: boolean): string {
+export function notificationTypeFor(tool: ToolCall, pending: boolean): string {
   const app = tool.appId.toLowerCase();
   const act = tool.actionId.toLowerCase();
+  // Read-only calls answer a question — they never send, schedule or create.
+  if (isReadTool(tool)) {
+    if (/google_calendar|calendar|calendly/.test(app) || /event/.test(act)) return "calendar_schedule";
+    if (/gmail|outlook|microsoft_graph/.test(app) || /message|mail|thread|inbox/.test(act)) return "mail_list";
+    if (/todoist|google_tasks|tasks|trello|asana|linear|jira/.test(app) || /task/.test(act)) return "tasks_list";
+    return pending ? "approval_required" : "task_completed";
+  }
   if (/gmail|whatsapp|slack|telegram|discord|outlook|microsoft_graph/.test(app)
     || /send_message|send_mail|send_email|post_message|create_draft|reply/.test(act)) {
     return pending ? "message_approval" : "message_sent";
@@ -219,8 +226,211 @@ function meetLink(tool: ToolCall, result: unknown): string {
   return "";
 }
 
+const READ_ACTION = /^(get|list|search|read|fetch|find|query|retrieve|check|describe|show)_?/i;
+
+/** A connector call that only reads data (never changes anything). */
+function isReadTool(tool: ToolCall): boolean {
+  const action = CATALOG_ACTIONS[tool.appId]?.actions.find((a) => a.id === tool.actionId);
+  if (action) return action.method === "GET";
+  return READ_ACTION.test(tool.actionId);
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function collectArrays(
+  value: unknown,
+  depth = 0,
+  seen = new Set<unknown>(),
+): Array<{ key: string; rows: Record<string, unknown>[] }> {
+  const out: Array<{ key: string; rows: Record<string, unknown>[] }> = [];
+  if (!value || typeof value !== "object" || depth > 8 || seen.has(value)) return out;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    const rows = value.filter((v): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v));
+    if (rows.length) out.push({ key: "", rows });
+    return out;
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      const rows = v.filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item));
+      if (rows.length) out.push({ key: k.toLowerCase(), rows });
+    } else if (v && typeof v === "object") {
+      out.push(...collectArrays(v, depth + 1, seen));
+    }
+  }
+  return out;
+}
+
+/** The data rows inside a connector receipt (prefers real list keys over metadata). */
+function resultRows(value: unknown, preferred: string[] = []): Record<string, unknown>[] {
+  const arrays = collectArrays(value);
+  for (const key of preferred) {
+    const hit = arrays.find((a) => a.key === key.toLowerCase());
+    if (hit) return hit.rows;
+  }
+  const meta = new Set(["labelids", "labels", "warnings", "errors", "headers", "scopes", "links", "messages_ids"]);
+  const best = arrays.find((a) => !meta.has(a.key)) ?? arrays[0];
+  return best?.rows ?? [];
+}
+
+function validTimeZone(tz?: string): string {
+  const t = String(tz ?? "").trim();
+  if (!t) return "Asia/Kolkata";
+  try { new Intl.DateTimeFormat("en-US", { timeZone: t }); return t; } catch { return "Asia/Kolkata"; }
+}
+
+function fmtEventTime(ms: number, tz: string): string {
+  try { return new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(new Date(ms)); }
+  catch { return new Date(ms).toISOString().slice(11, 16); }
+}
+
+function fmtEventDay(ms: number, tz: string): string {
+  try { return new Intl.DateTimeFormat("en-US", { timeZone: tz, weekday: "short", month: "short", day: "numeric" }).format(new Date(ms)); }
+  catch { return new Date(ms).toISOString().slice(0, 10); }
+}
+
+function sameLocalDay(a: number, b: number, tz: string): boolean {
+  try {
+    const fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+    return fmt.format(a) === fmt.format(b);
+  } catch { return new Date(a).toDateString() === new Date(b).toDateString(); }
+}
+
+/**
+ * A read action answers a question with real data. Never phrase a read as
+ * "confirmed" (nothing was sent or changed) and never leave the user with
+ * only an action label like "List events" — summarize the rows returned.
+ */
+export function readSummary(tool: ToolCall, result: unknown, timeZone?: string): { english: string; hint: string } {
+  const tz = validTimeZone(timeZone);
+  const app = tool.appId.toLowerCase();
+  const act = tool.actionId.toLowerCase();
+  const appTitle = appLabel(tool.appId);
+
+  if (/google_calendar|calendar/.test(app) && /list_events|get_events|events_list|search_events|list_upcoming/.test(act)) {
+    const rows = resultRows(result, ["items", "events", "results"]).filter((r) => String(r.status ?? "").toLowerCase() !== "cancelled");
+    const events = rows.map((r) => {
+      const startObj = asRecord(r.start);
+      const rawStart = startObj.dateTime ?? startObj.date ?? r.start_time ?? r.startTime ?? r.start ?? r.begin ?? r.date ?? r.startDate;
+      const startMs = typeof rawStart === "number" ? rawStart : Date.parse(String(rawStart ?? ""));
+      const allDay = Boolean(startObj.date && !startObj.dateTime) || /^\d{4}-\d{2}-\d{2}$/.test(String(rawStart ?? ""));
+      return {
+        title: String(r.summary ?? r.title ?? r.name ?? r.eventTitle ?? "").trim() || "Untitled event",
+        startMs: Number.isFinite(startMs) ? startMs : null,
+        allDay,
+        location: String(r.location ?? r.venue ?? "").trim(),
+      };
+    }).sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0));
+    if (!events.length) {
+      return { english: "Your calendar is clear — no events found.", hint: "The user's calendar has no matching events." };
+    }
+    const nowMs = Date.now();
+    const dated = events.filter((e) => e.startMs != null);
+    const allToday = dated.length === events.length && dated.length > 0 && dated.every((e) => sameLocalDay(e.startMs!, nowMs, tz));
+    const shown = events.slice(0, 6).map((e) => {
+      const when = e.startMs != null
+        ? (e.allDay ? fmtEventDay(e.startMs, tz) + " (all day)" : (allToday ? fmtEventTime(e.startMs, tz) : fmtEventDay(e.startMs, tz) + ", " + fmtEventTime(e.startMs, tz)))
+        : "";
+      return (when ? when + " — " : "") + e.title + (e.location ? " · " + e.location : "");
+    });
+    const lead = allToday
+      ? `You have ${events.length === 1 ? "1 event" : events.length + " events"} today: `
+      : `You have ${events.length === 1 ? "1 upcoming event" : events.length + " upcoming events"}: `;
+    const tail = events.length > shown.length ? ` …and ${events.length - shown.length} more.` : ".";
+    return { english: lead + shown.join("; ") + tail, hint: "Short summary of the user's calendar events with time and title." };
+  }
+
+  if (/gmail|outlook|microsoft_graph/.test(app) && /list_messages|search_messages|list_threads|get_message|search/.test(act)) {
+    const rows = resultRows(result, ["messages", "emails", "items", "results", "threads"]);
+    const mails = rows.map((r) => {
+      const headers = asRecord(r.headers);
+      const fromRaw = r.from ?? r.sender ?? r.From ?? r.fromEmail ?? r.from_email ?? headers.from ?? headers.From ?? r.email ?? "";
+      let from = "";
+      if (fromRaw && typeof fromRaw === "object" && !Array.isArray(fromRaw)) {
+        const f = fromRaw as Record<string, unknown>;
+        from = String(f.name ?? f.displayName ?? f.email ?? f.address ?? "").trim();
+      } else {
+        from = String(fromRaw).replace(/<[^>]*>/g, "").replace(/"/g, "").trim();
+      }
+      const subject = String(r.subject ?? r.Subject ?? headers.subject ?? headers.Subject ?? r.title ?? "").trim();
+      const labelSrc = Array.isArray(r.labelIds) ? r.labelIds : Array.isArray(r.labels) ? r.labels : [];
+      const labels = labelSrc.map((l) => String(l).toUpperCase());
+      const unread = r.unread === true || r.isUnread === true || labels.includes("UNREAD");
+      return { from, subject, unread };
+    }).filter((m) => m.subject || m.from);
+    if (!mails.length) {
+      const rawCount = rows.length;
+      return {
+        english: rawCount ? `Found ${rawCount} messages in your inbox. Open Gmail to read them.` : "No matching emails found in your inbox.",
+        hint: "Short factual summary of the user's inbox search.",
+      };
+    }
+    const unread = mails.filter((m) => m.unread);
+    const list = (unread.length ? unread : mails).slice(0, 5);
+    const text = list.map((m) => [m.from ? "from " + m.from : "", m.subject ? "— " + m.subject : ""].filter(Boolean).join(" ")).filter(Boolean).join("; ");
+    const lead = unread.length
+      ? `You have ${unread.length} unread ${unread.length === 1 ? "email" : "emails"}: `
+      : `You have ${mails.length} ${mails.length === 1 ? "email" : "emails"}: `;
+    return {
+      english: lead + text + (mails.length > list.length ? " …" : "."),
+      hint: "Short summary of the user's emails with sender and subject.",
+    };
+  }
+
+  if (/(todoist|google_tasks|tasks)/.test(app) && /list_tasks/.test(act)) {
+    const rows = resultRows(result, ["tasks", "items", "results"]);
+    const titles = rows.map((r) => String(r.content ?? r.title ?? r.text ?? r.name ?? r.task ?? "").trim()).filter(Boolean);
+    if (!titles.length) return { english: "You have no open tasks.", hint: "The user's task list is empty." };
+    return {
+      english: `You have ${titles.length} open ${titles.length === 1 ? "task" : "tasks"}: ` + titles.slice(0, 8).join("; ") + (titles.length > 8 ? ` …and ${titles.length - 8} more.` : "."),
+      hint: "Short summary of the user's open tasks.",
+    };
+  }
+
+  if (/calendar/.test(app) && /list_calendars/.test(act)) {
+    const names = resultRows(result, ["items", "calendars"]).map((r) => String(r.summary ?? r.name ?? r.title ?? "").trim()).filter(Boolean);
+    return {
+      english: names.length ? `Your calendars: ${names.slice(0, 6).join("; ")}.` : "No calendars found.",
+      hint: "Short summary of the user's calendars.",
+    };
+  }
+
+  if (/drive/.test(app) && /list_files|search/.test(act)) {
+    const names = resultRows(result, ["files", "items", "results"]).map((r) => String(r.name ?? r.title ?? "").trim()).filter(Boolean);
+    return {
+      english: names.length ? `Found ${names.length} files: ${names.slice(0, 6).join("; ")}.` : "No files found.",
+      hint: "Short summary of the user's files.",
+    };
+  }
+
+  if (/sheets/.test(app) && /get_values|get_spreadsheet|list/.test(act)) {
+    const rows = resultRows(result, ["values", "rows", "sheets"]);
+    return {
+      english: rows.length ? `The spreadsheet returned ${rows.length} row${rows.length === 1 ? "" : "s"} of data.` : "The spreadsheet is empty.",
+      hint: "Short summary of the spreadsheet read.",
+    };
+  }
+
+  const rows = resultRows(result, ["items", "results", "records", "data"]);
+  if (rows.length) {
+    const names = rows.slice(0, 5).map((r) => String(r.title ?? r.name ?? r.summary ?? r.subject ?? r.content ?? "").trim()).filter(Boolean);
+    const base = `${appTitle} returned ${rows.length} result${rows.length === 1 ? "" : "s"}`;
+    return { english: base + (names.length ? ": " + names.join("; ") + "." : "."), hint: `Short summary of the ${appTitle} read.` };
+  }
+  return {
+    english: `${appTitle} returned no results for "${actionLabel(tool)}".`,
+    hint: `The ${appTitle} read found nothing.`,
+  };
+}
+
 /** Human wording for a freshly completed tool call (before localization). */
-function confirmationText(tool: ToolCall, result: unknown): { english: string; hint: string; link: string } {
+export function confirmationText(tool: ToolCall, result: unknown, timeZone?: string): { english: string; hint: string; link: string } {
+  if (isReadTool(tool)) {
+    const digest = readSummary(tool, result, timeZone);
+    return { english: digest.english, hint: digest.hint, link: "" };
+  }
   const link = meetLink(tool, result);
   if (isScheduledMeet(tool)) {
     const args = tool.args ?? {};
@@ -584,7 +794,8 @@ export function createRingJobs(events: Events) {
     const completeResult = safeReceipt(receipt.result);
     p.result = completeResult;
     p.verified = true;
-    const { english, hint, link } = confirmationText(tool, receipt.result);
+    const read = isReadTool(tool);
+    const { english, hint, link } = confirmationText(tool, receipt.result, p.locale?.timeZone);
     let summary = await events.localize(job.userId, p.language, english, hint).catch(() => english);
     if (link && !summary.includes(link)) summary += " " + link;
     if (plan.length > 1) {
@@ -596,7 +807,7 @@ export function createRingJobs(events: Events) {
       return advance(job);
     }
     inTransaction(() => save(job, "done", "completed", summary));
-    announce(job, "task_completed", languagePhrase(p.language, "task_completed"),
+    announce(job, "task_completed", languagePhrase(p.language, read ? "answer_ready" : "task_completed"),
       notificationTypeFor(tool, false));
   }
 
@@ -662,7 +873,7 @@ export function createRingJobs(events: Events) {
       p.result = stepResult;
       p.stepResults = [...(p.stepResults ?? []), stepResult];
       p.verified = true;
-      const { english: stepEnglish } = confirmationText(tool, receipt.result);
+      const { english: stepEnglish } = confirmationText(tool, receipt.result, p.locale?.timeZone);
       p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId, summary: stepEnglish }];
       p.stepIndex = index + 1;
       if (plan.length > 1) p.timeline.push({ status: `step ${p.stepIndex} done`, at: now() });
@@ -679,8 +890,9 @@ export function createRingJobs(events: Events) {
     if (lastLink && !summary.includes(lastLink)) summary += " " + lastLink;
     inTransaction(() => save(job, "done", "completed", summary));
     const lastTool = plan[plan.length - 1];
+    const singleRead = plan.length === 1 && !!lastTool && isReadTool(lastTool);
     announce(job, "task_completed",
-      languagePhrase(p.language, plan.length > 1 ? "all_steps" : "task_completed"),
+      languagePhrase(p.language, plan.length > 1 ? "all_steps" : singleRead ? "answer_ready" : "task_completed"),
       plan.length > 1 ? "task_completed" : lastTool ? notificationTypeFor(lastTool, false) : "task_completed");
   }
 

@@ -611,8 +611,12 @@ function isSmallTalk(text: string): boolean {
 }
 
 function looksLikeActionCommand(text: string): boolean {
+  const t = text.trim();
+  // A question is not a command, even when it starts with a noun like "schedule".
+  if (/\?\s*$/.test(t)) return false;
+  if (/^(what|whats|what'?s|when|where|which|who|whom|whose|why|how|is|are|was|were|do|does|did|show|tell|list|check|any|give|see|view|read|find|search|look up|explain)\b/i.test(t)) return false;
   return /^(please\s+)?(send|email|mail|book|reserve|order|buy|pay|transfer|create|make|add|schedule|set|delete|remove|update|post|publish|open|play|call|text|message|whatsapp|upload|download|share|start|stop|remind|turn|connect)\b/i.test(
-    text.trim(),
+    t,
   );
 }
 
@@ -627,6 +631,107 @@ function isQuestionLike(text: string): boolean {
       t,
     )
   );
+}
+
+/**
+ * True when the sentence is a question about the user's own data (their
+ * schedule, inbox, tasks or files). Such a request may only READ from a
+ * connected app — it must never create, send, update or schedule anything.
+ */
+export function isPersonalDataQuestion(text: string): boolean {
+  const t = String(text ?? "").trim().replace(/\s+/g, " ");
+  if (!t) return false;
+  let command = t.replace(/^(?:hey|ok|okay|so|please|kindly|just)\s+/i, "");
+  command = command.replace(/^(?:can|could|would)\s+you\s+(?:please\s+)?/i, "").trim();
+  const WRITE_START = /^(schedule|book|reserve|create|add|set|make|send|email|mail|message|whatsapp|text|reply|draft|post|share|update|move|reschedule|cancel|delete|remove|remind|put|upload|download|order|buy|pay|transfer)\b/i;
+  if (WRITE_START.test(command)) return false;
+  if (/\b(remind me to|put\b.*\bon my calendar|add\b.*\bto my (?:calendar|tasks?|list|to-?dos?))\b/i.test(t)) return false;
+  const asks = /^(what|whats|what'?s|when|which|who|whom|where|why|how|is|are|was|were|do|does|did|show|tell|give|list|check|any|see|view|read|summari[sz]e|brief)\b/i.test(command) || /\?\s*$/.test(t);
+  if (!asks) return false;
+  const data = /\b(schedule|schedules|calendar|calendars|agenda|events?|meetings?|appointments?|inbox|emails?|mails?|messages?|tasks?|to-?dos?|reminders?|files?|documents?|spreadsheets?|notes?)\b/i.test(command);
+  if (!data) return false;
+  return /\b(my|our|me|i|today'?s?|today|tonight|tomorrow'?s?|tomorrow|upcoming|next|this (?:week|morning|afternoon|evening)|any|the)\b/i.test(command);
+}
+
+const READ_ACTION_ID = /^(get|list|search|read|fetch|find|query|retrieve|check|describe|show)_?/i;
+
+function isReadAction(tool: ToolCall): boolean {
+  const action = CATALOG_ACTIONS[tool.appId]?.actions.find((a) => a.id === tool.actionId);
+  if (action) return action.method === "GET";
+  return READ_ACTION_ID.test(tool.actionId);
+}
+
+/** Local calendar day window as RFC3339 with the user's UTC offset. */
+function localDayRange(ctx: LocaleContext, dayOffset = 0, days = 1): { timeMin: string; timeMax: string } {
+  let y = 0;
+  let m = 0;
+  let d = 0;
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: ctx.timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+    y = Number(parts.find((p) => p.type === "year")?.value);
+    m = Number(parts.find((p) => p.type === "month")?.value);
+    d = Number(parts.find((p) => p.type === "day")?.value);
+  } catch {
+    const n = new Date();
+    y = n.getFullYear(); m = n.getMonth() + 1; d = n.getDate();
+  }
+  const start = new Date(Date.UTC(y, m - 1, d + dayOffset, 0, 0, 0));
+  const end = new Date(Date.UTC(y, m - 1, d + dayOffset + days, 0, 0, 0));
+  const offset = /^[+-]\d{2}:\d{2}$/.test(ctx.offset) ? ctx.offset : "+05:30";
+  return {
+    timeMin: start.toISOString().slice(0, 10) + "T00:00:00" + offset,
+    timeMax: end.toISOString().slice(0, 10) + "T00:00:00" + offset,
+  };
+}
+
+export function rangeForQuery(text: string, ctx: LocaleContext): { timeMin: string; timeMax: string } {
+  const t = text.toLowerCase();
+  if (/\byesterday\b/.test(t)) return localDayRange(ctx, -1, 1);
+  if (/\btomorrow\b/.test(t)) return localDayRange(ctx, 1, 1);
+  if (/\b(this|next|coming)\s+week\b|\bupcoming\b|\bnext\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|week)\b/.test(t)) {
+    return localDayRange(ctx, 0, 7);
+  }
+  return localDayRange(ctx, 0, 1);
+}
+
+/** Deterministic read call when the planner did not pick one for a data question. */
+export function defaultReadTool(english: string, connected: string[]): ToolCall | null {
+  const t = english.toLowerCase();
+  const has = (name: string) => connected.some((c) => c.toLowerCase().includes(name.toLowerCase()));
+  if (/\b(schedule|calendar|agenda|events?|meetings?|appointments?)\b/.test(t) && has("Calendar")) {
+    return { appId: "google_calendar", actionId: "list_events", args: {} };
+  }
+  if (/\b(inbox|emails?|mails?|messages?)\b/.test(t) && has("Gmail")) {
+    return { appId: "gmail", actionId: "list_messages", args: {} };
+  }
+  if (/\b(tasks?|to-?dos?)\b/.test(t)) {
+    if (has("Todoist")) return { appId: "todoist", actionId: "list_tasks", args: {} };
+    if (has("Google Tasks")) return { appId: "google_tasks", actionId: "list_tasks", args: {} };
+  }
+  if (/\b(files?|documents?|drive)\b/.test(t) && has("Google Drive")) {
+    return { appId: "google_drive", actionId: "list_files", args: {} };
+  }
+  return null;
+}
+
+/** Fill the default range/query/time zone for a READ action's arguments. */
+export function prepareReadTool(tool: ToolCall, english: string, ctx: LocaleContext): ToolCall {
+  if (!isReadAction(tool)) return tool;
+  const args: Record<string, unknown> = { ...(tool.args ?? {}) };
+  const app = tool.appId.toLowerCase();
+  const act = tool.actionId.toLowerCase();
+  if (/google_calendar|calendar/.test(app) && /list_events|events_list|search_events|get_events/.test(act)) {
+    const range = rangeForQuery(english, ctx);
+    if (args.timeMin == null && args.time_min == null) args.timeMin = range.timeMin;
+    if (args.timeMax == null && args.time_max == null) args.timeMax = range.timeMax;
+    if (args.maxResults == null && args.max_results == null) args.maxResults = 25;
+    if (args.timeZone == null && args.timezone == null) args.timeZone = ctx.timeZone;
+  }
+  if (/gmail|outlook|microsoft_graph/.test(app) && /list_messages|search_messages|search/.test(act)) {
+    if (args.query == null && args.q == null) args.query = "in:inbox";
+    if (args.max_results == null && args.maxResults == null) args.max_results = 15;
+  }
+  return { ...tool, args };
 }
 
 // ── User locale: country, time zone and offset (never ask for the time zone) ─
@@ -763,6 +868,8 @@ async function brainTurn(
     "Never ask the user for their time zone. If a place genuinely matters and is unknown, ask for the country or city only.",
     "Answer general questions (prices, scores, news, meanings, facts, calculations, advice) yourself with your intelligence. For anything that changes over time or must be current, rely on the LIVE WEB RESULTS below and state the figure and source; if the results are missing or unclear, say plainly that you could not verify it instead of guessing.",
     "Do the whole request with the connected apps: include every needed step in order, starting with a read step when a later step depends on its result.",
+    "QUESTIONS ABOUT THE USER'S OWN DATA ARE READ-ONLY: when the user asks what is on their schedule/calendar/agenda, meetings, inbox/email, tasks or files, call the matching READ action (google_calendar.list_events, gmail.list_messages, todoist.list_tasks / google_tasks.list_tasks, google_drive.list_files) and put a short neutral line like \"Checking your calendar.\" in the reply field — OpenSlash replaces it with the real rows returned. NEVER call create_event, update_event, delete_event, send_message or any other write action for a question, and never say a meeting was scheduled when the user only asked what is on the schedule.",
+    "For google_calendar.list_events pass timeMin and timeMax (RFC3339 in the user's offset) covering the asked period: today's 00:00–24:00 for schedule/today questions, tomorrow for 'tomorrow', and the next 7 days for 'upcoming'/'this week'. Always include timeZone from the user context.",
     "Multi-step dependencies: when a later step needs an ID produced by an earlier step, use a placeholder that OpenSlash replaces with the real result — e.g. {{steps[0].spreadsheetId}}, {{steps[0].documentId}}, {{steps[0].id}}, {{previous.id}}. Never invent IDs and never omit the later step.",
     "Google Sheets workflow: to create a filled spreadsheet emit google_sheets.create_spreadsheet {title} first, then google_sheets.update_values {spreadsheetId:\"{{steps[0].spreadsheetId}}\", range:\"Sheet1!A1:B11\", values:[[header...],[row...]]} (or google_sheets.append_values). Put every researched row directly in values as strings; never leave placeholder cells or ask the user to fill it.",
     "RESEARCH + ACTION: when the user asks you to find/research a list (for example 'top 10 tourist places in India') and then create/save/send it, you MUST complete the task with tools in one turn. Use the live web results below plus your own reliable general knowledge to compile the full requested list (exactly the number asked, or 10 if they asked for top 10); do not refuse because the web excerpt is partial, and NEVER ask 'Would you like me to proceed?' or ask permission to create an app item the user already requested. For a Google Sheet, emit google_sheets.create_spreadsheet and google_sheets.update_values together, with a header row and all items filled in.",
@@ -1002,19 +1109,22 @@ const jobs = createRingJobs({
     // Every language is normalized to clear English before planning; the
     // response language stays the user's detected language.
     const english = await englishTranscript(text);
+    const dataQuestion = isPersonalDataQuestion(english);
     const hasActionVerb = /\b(make|create|build|write|save|store|send|email|mail|schedule|book|order|pay|buy|post|share|upload|add|update|delete|put|export|set up|remind)\b/i.test(english);
     const actionAfterResearch = /\b(find|search(?:\s+for)?|look\s*up|research|get)\b[\s\S]+\b(and|then)\b[\s\S]+\b(make|create|build|write|save|store|send|email|mail|share|upload|post|add|put|schedule)\b/i.test(english);
-    const needsTool = looksLikeActionCommand(english)
+    const needsTool = !dataQuestion && (
+      looksLikeActionCommand(english)
       || /^(?:can|could|would) you (?:please )?(?:send|buy|pay|order|book|schedule|post|transfer|create|delete)\b/i.test(english)
       || actionAfterResearch
-      || (/^(?:do one thing|i want you to|i need you to|help me)\b/i.test(english.trim()) && hasActionVerb);
+      || (/^(?:do one thing|i want you to|i need you to|help me)\b/i.test(english.trim()) && hasActionVerb)
+    );
     // Never send private commands, messages or account lookups to public search.
     const privateLike = /@|\b(?:my|our|me|account|email|phone|address|messages|calendar|contacts|inbox|password|token)\b/i.test(english);
     const researchIntent = /\b(find|search|look\s*up|research|top\s*\d+|best\s+\w+|list of|latest|current|today|tonight|news|price|weather|score|who won|trending|tourist|places to visit|nearby|compare|review|ranked|most popular|2025|2026)\b/i.test(english);
     const cleanQuery = webQueryForCommand(english);
     const privateQuery = /@|\b(?:my|our|me|account|email|phone|address|messages|inbox|password|token|calendar|contacts|drive|sheet|spreadsheet|task|note|file)\b/i.test(cleanQuery);
-    const actionableResearch = needsTool && researchIntent && cleanQuery.length >= 3 && !privateQuery && !isSmallTalk(english);
-    const general = !needsTool && !isSmallTalk(english) && (isQuestionLike(english) || researchIntent) && !privateLike;
+    const actionableResearch = !dataQuestion && needsTool && researchIntent && cleanQuery.length >= 3 && !privateQuery && !isSmallTalk(english);
+    const general = !dataQuestion && !needsTool && !isSmallTalk(english) && (isQuestionLike(english) || researchIntent) && !privateLike;
     // Follow-ups like "what's the price of that?" search with the previous request.
     const previous = [...history].reverse().find(m => m.role === "user")?.text.trim() ?? "";
     const shortFollowUp = general && previous && english.trim().split(/\s+/).length <= 9
@@ -1028,7 +1138,28 @@ const jobs = createRingJobs({
       : [];
     const connected = await connectedAppNames(userId);
     let result = await brainTurn(english, history, web, ctx, language, connected);
-    const meetMention = /\b(google\s*meets?|gmeet|meet\s*link|on\s+(?:google\s*)?meets?|via\s+(?:google\s*)?meets?)\b/i.test(english)
+    if (dataQuestion) {
+      // A question about the user's own data may READ and summarize, never write.
+      const listOf = (r: { tool: ToolCall | null; tools: ToolCall[] }): ToolCall[] =>
+        r.tools?.length ? r.tools : r.tool ? [r.tool] : [];
+      const reads = listOf(result).filter(isReadAction);
+      if (!reads.length) {
+        const readNote = "This is a READ-ONLY question about the user's own data. Never create, update, delete, send, schedule or book anything. Emit the matching READ action (google_calendar.list_events for schedule/calendar/meetings; gmail.list_messages for inbox/email; todoist.list_tasks or google_tasks.list_tasks for tasks; google_drive.list_files for files) when that app is connected, and keep reply short (for example \"Checking your calendar.\").";
+        const retry = await brainTurn(`${english}\n\n[Planner note: ${readNote}]`, history, [], ctx, language, connected);
+        const retryReads = listOf(retry).filter(isReadAction);
+        if (retryReads.length) {
+          result = { ...retry, tools: retryReads, tool: retryReads[0] ?? null };
+        } else {
+          const fallback = defaultReadTool(english, connected);
+          result = fallback
+            ? { ...result, tools: [fallback], tool: fallback, reply: "Checking your data." }
+            : { ...result, tools: [], tool: null };
+        }
+      } else {
+        result = { ...result, tools: reads, tool: reads[0] ?? null };
+      }
+    }
+    const meetMention = !dataQuestion && /\b(google\s*meets?|gmeet|meet\s*link|on\s+(?:google\s*)?meets?|via\s+(?:google\s*)?meets?)\b/i.test(english)
       && !/^(what|who|how|why|is|are|does|do|explain|tell)\b/i.test(english.trim());
     const meetLinkOnly = meetMention
       && /\b(link|create\s+(?:a\s+)?(?:google\s*)?meets?|start\s+(?:a\s+)?(?:google\s*)?meets?|open\s+(?:a\s+)?(?:google\s*)?meets?|new\s+(?:google\s*)?meets?|meet\s+space)\b/i.test(english)
@@ -1038,14 +1169,16 @@ const jobs = createRingJobs({
     const replyText = () => String(result.reply ?? "");
     const asksPermission = /\b(would you like|do you want me to|should i|shall i|may i|can i proceed|let me know if you want)\b|\?\s*$/i.test(replyText());
     const asksOptional = optionalAsk.test(replyText());
-    if (needsTool && !(result.tools?.length || result.tool) && (asksOptional || asksPermission || actionableResearch)) {
+    if (!dataQuestion && needsTool && !(result.tools?.length || result.tool) && (asksOptional || asksPermission || actionableResearch)) {
       const target = meetLinkOnly
         ? 'Emit the googlemeet.create_meet tool now with args {"config":{"accessType":"OPEN"}}.'
         : scheduledMeet
         ? 'Emit google_calendar.create_event now with summary "Meeting", one hour start/end dateTime in the user timezone, and "create_meeting_room":true.'
         : actionableResearch
         ? 'Complete the user\'s requested app action now. Use the live web results and your own reliable general knowledge to compile the full content (exactly the requested number of items when a top-N list is asked). Do not ask permission and do not stop at a text answer. For a Google Sheet emit google_sheets.create_spreadsheet {title} AND google_sheets.update_values {spreadsheetId:"{{steps[0].spreadsheetId}}", range:"Sheet1!A1:B11", values:[[header...],[row...]]} with every row filled.'
-        : 'Emit the google_calendar.create_event tool now with summary "Meeting" (or "Meeting with <name>" if a name was given) and a one-hour duration.';
+        : /\b(schedule|book|reserve|create|add|set up|arrange|plan)\b[\s\S]*\b(meeting|event|call|appointment|calendar)\b/i.test(english)
+        ? 'Emit the google_calendar.create_event tool now with summary "Meeting" (or "Meeting with <name>" if a name was given) and a one-hour duration.'
+        : 'Emit the tool call that performs the requested action now. Use only the details the user already gave; do not ask for information they already provided.';
       const nudge = `${english}\n\n[Planner note: the user already gave enough detail and asked for this action. Do not ask for the topic, title, attendees, email, platform or permission. ${target}]`;
       const retry = await brainTurn(nudge, history, web, ctx, language, connected);
       if (retry.tools?.length || retry.tool) result = retry;
@@ -1099,7 +1232,7 @@ const jobs = createRingJobs({
         reply: /google meet/i.test(String(result.reply ?? "")) ? result.reply : "Scheduling your Google Meet meeting.",
       };
     }
-    if (needsTool) {
+    if (!dataQuestion && needsTool) {
       const current = result.tools?.length ? result.tools : result.tool ? [result.tool] : [];
       const sheetCreate = current.some((t) => t.appId === "google_sheets" && t.actionId === "create_spreadsheet");
       const sheetWrite = current.some((t) => t.appId === "google_sheets" && ["update_values", "append_values", "append_row", "append_row_or_values", "write_values"].includes(t.actionId));
@@ -1109,6 +1242,11 @@ const jobs = createRingJobs({
         if (retry.tools?.length || retry.tool) result = retry;
       }
     }
+    // Read calls always carry the right range/query/time zone so a schedule or
+    // inbox question returns the rows the user asked for.
+    const prepared = (result.tools?.length ? result.tools : result.tool ? [result.tool] : [])
+      .map((t) => prepareReadTool(t, english, ctx));
+    result = { ...result, tools: prepared, tool: prepared[0] ?? null };
     return {
       ...result, needsTool,
       normalizedText: english,
