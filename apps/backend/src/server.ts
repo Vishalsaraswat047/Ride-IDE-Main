@@ -147,7 +147,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
   });
 
-  app.get("/health", async () => ({ ok: true, service: "ride-backend", at: now(), features: ["ring-read-digest"] }));
+  app.get("/health", async () => ({ ok: true, service: "ride-backend", at: now(), features: ["ring-read-digest", "ring-read-guard-2"] }));
 
   // Root landing for humans opening the bare Render URL (was Fastify 404).
   app.get("/", async (req, reply) => {

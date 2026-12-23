@@ -648,9 +648,20 @@ export function isPersonalDataQuestion(text: string): boolean {
   if (/\b(remind me to|put\b.*\bon my calendar|add\b.*\bto my (?:calendar|tasks?|list|to-?dos?))\b/i.test(t)) return false;
   const asks = /^(what|whats|what'?s|when|which|who|whom|where|why|how|is|are|was|were|do|does|did|show|tell|give|list|check|any|see|view|read|summari[sz]e|brief)\b/i.test(command) || /\?\s*$/.test(t);
   if (!asks) return false;
-  const data = /\b(schedule|schedules|calendar|calendars|agenda|events?|meetings?|appointments?|inbox|emails?|mails?|messages?|tasks?|to-?dos?|reminders?|files?|documents?|spreadsheets?|notes?)\b/i.test(command);
+  const data = /\b(schedule|schedules|calendar|calendars|agenda|events?|meetings?|appointments?|inbox|emails?|mails?|messages?|tasks?|to-?dos?|reminders?|files?|documents?|spreadsheets?|notes?)\b/i.test(command)
+    || /\b(my day|what'?s next|whats next|what'?s on (?:today|tomorrow|tonight)|whats on (?:today|tomorrow|tonight))\b/i.test(command);
   if (!data) return false;
   return /\b(my|our|me|i|today'?s?|today|tonight|tomorrow'?s?|tomorrow|upcoming|next|this (?:week|morning|afternoon|evening)|any|the)\b/i.test(command);
+}
+
+/** Which app answers this data question (used when nothing is connected). */
+export function dataAppHint(english: string): string {
+  const t = english.toLowerCase();
+  if (/\b(schedule|calendar|agenda|events?|meetings?|appointments?|what'?s next|whats next|my day)\b/.test(t)) return "Google Calendar";
+  if (/\b(inbox|emails?|mails?|messages?)\b/.test(t)) return "Gmail";
+  if (/\b(tasks?|to-?dos?|reminders?)\b/.test(t)) return "Todoist or Google Tasks";
+  if (/\b(files?|documents?|drive|spreadsheets?)\b/.test(t)) return "Google Drive";
+  return "the matching app";
 }
 
 const READ_ACTION_ID = /^(get|list|search|read|fetch|find|query|retrieve|check|describe|show)_?/i;
@@ -1153,7 +1164,16 @@ const jobs = createRingJobs({
           const fallback = defaultReadTool(english, connected);
           result = fallback
             ? { ...result, tools: [fallback], tool: fallback, reply: "Checking your data." }
-            : { ...result, tools: [], tool: null };
+            : {
+                ...result,
+                tools: [],
+                tool: null,
+                // Never keep a model line that claims it scheduled or sent
+                // something when nothing will run for a read-only question.
+                reply: connected.length
+                  ? `I couldn't read that from your connected apps. Connect ${dataAppHint(english)} in Connections and try again.`
+                  : `Connect ${dataAppHint(english)} in Connections so I can check that for you.`,
+              };
         }
       } else {
         result = { ...result, tools: reads, tool: reads[0] ?? null };
