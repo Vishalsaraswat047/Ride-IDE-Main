@@ -1,5 +1,6 @@
 import { listComposioConnectedAccounts } from "../connect/providerCatalog.js";
-import { createRingJobs, publicRingTask, type ToolCall } from "./ringJobs.js";
+import { createRingJobs, publicRingTask, readSummary, type ToolCall } from "./ringJobs.js";
+import { executeAction } from "../connect/executor.js";
 import { pushConfigured, pushNotification } from "./ringPush.js";
 import { resolveUser } from "../connect/routes.js";
 //! OpenSlash Virtual Ring — localhost hardware simulator bridge.
@@ -1750,6 +1751,169 @@ export async function registerRingRoutes(app: FastifyInstance): Promise<void> {
     }
   }, 60_000);
   sweep.unref?.();
+
+  // ── Automatic AI Daily Briefing (morning) & Daily Summary (evening) ──
+  // The phone's background sync polls /api/ring/notifications, so a briefing
+  // saved here wakes up as a system notification even when the app is closed.
+  const BRIEFING_STATE = { running: false };
+  const BRIEF_TZ_DEFAULT = "Asia/Kolkata";
+
+  function briefTzSafe(tz: unknown): string {
+    const t = String(tz ?? "").trim();
+    if (!t) return BRIEF_TZ_DEFAULT;
+    try { new Intl.DateTimeFormat("en-US", { timeZone: t }); return t; } catch { return BRIEF_TZ_DEFAULT; }
+  }
+
+  function localClock(ms: number, tz: string) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      }).formatToParts(new Date(ms));
+      const num = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+      const y = num("year"), m = num("month"), d = num("day"), hh = num("hour"), mm = num("minute");
+      const asUtc = Date.UTC(y, m - 1, d, hh, mm);
+      const offset = asUtc - Math.floor(ms / 60000) * 60000;
+      const dayStart = Date.UTC(y, m - 1, d) - offset;
+      return {
+        minutes: hh * 60 + mm,
+        dayKey: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`,
+        dayStart,
+        dayEnd: dayStart + 24 * 3600 * 1000,
+        label: new Date(ms).toLocaleDateString("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric" }),
+      };
+    } catch {
+      return { minutes: 0, dayKey: "", dayStart: Date.now(), dayEnd: Date.now() + 86400000, label: "" };
+    }
+  }
+
+  function userTimeZone(userId: string): string {
+    try {
+      const row = db.prepare("SELECT progress_json FROM slash_tasks WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1").get(userId) as Row | undefined;
+      if (row) {
+        const progress = JSON.parse(String(row.progress_json ?? "{}")) as { locale?: { timeZone?: string } };
+        if (progress?.locale?.timeZone) return briefTzSafe(progress.locale.timeZone);
+      }
+    } catch { /* fall through */ }
+    return BRIEF_TZ_DEFAULT;
+  }
+
+  async function briefRead(userId: string, appId: string, actionId: string, input: Record<string, unknown>, key: string): Promise<unknown | null> {
+    try {
+      const receipt = await executeAction({ userId, appId, actionId, input, approved: false, idempotencyKey: "brief:" + userId + ":" + key });
+      if (!receipt?.success) return null;
+      return receipt.result ?? null;
+    } catch { return null; }
+  }
+
+  function ringActivityLines(userId: string, dayStart: number, dayEnd: number): string[] {
+    const lines: string[] = [];
+    try {
+      const waiting = db.prepare("SELECT COUNT(*) AS c FROM slash_tasks WHERE user_id = ? AND status = 'waiting_for_approval'").get(userId) as Row | undefined;
+      const failed = db.prepare("SELECT COUNT(*) AS c FROM slash_tasks WHERE user_id = ? AND status = 'failed' AND updated_at >= ?").get(userId, Date.now() - 24 * 3600 * 1000) as Row | undefined;
+      const done = db.prepare("SELECT COUNT(*) AS c FROM slash_tasks WHERE user_id = ? AND status = 'completed' AND updated_at >= ? AND updated_at <= ?").get(userId, dayStart, dayEnd) as Row | undefined;
+      const w = Number(waiting?.c ?? 0), f = Number(failed?.c ?? 0), dn = Number(done?.c ?? 0);
+      if (w > 0) lines.push(`${w} ring action${w === 1 ? "" : "s"} waiting for your approval.`);
+      if (f > 0) lines.push(`${f} ring task${f === 1 ? "" : "s"} failed in the last day.`);
+      if (dn > 0) lines.push(`${dn} ring task${dn === 1 ? "" : "s"} completed today.`);
+    } catch { /* ignore */ }
+    return lines;
+  }
+
+  function briefClip(text: string, max = 480): string {
+    const clean = text.replace(/[ \t]+\n/g, "\n").trim();
+    if (clean.length <= max) return clean;
+    return clean.slice(0, max - 1).replace(/[\s,.;:]+\S*$/, "") + "…";
+  }
+
+  async function composeDaily(userId: string, tz: string, nowMs: number, mode: "morning" | "evening"): Promise<{ title: string; body: string; type: string }> {
+    const clock = localClock(nowMs, tz);
+    const calTool: ToolCall = { appId: "google_calendar", actionId: "list_events", args: {} };
+    const mailTool: ToolCall = { appId: "gmail", actionId: "list_messages", args: {} };
+    const taskTool: ToolCall = { appId: "todoist", actionId: "list_tasks", args: {} };
+    const lines: string[] = [];
+
+    if (mode === "morning") {
+      const cal = await briefRead(userId, "google_calendar", "list_events", {
+        timeMin: new Date(clock.dayStart).toISOString(), timeMax: new Date(clock.dayEnd).toISOString(),
+        maxResults: 10, timeZone: tz,
+      }, "morning-cal-" + clock.dayKey);
+      if (cal) lines.push(readSummary(calTool, cal, tz).english);
+      const mail = await briefRead(userId, "gmail", "list_messages", { query: "in:inbox", max_results: 15 }, "morning-mail-" + clock.dayKey);
+      if (mail) {
+        const s = readSummary(mailTool, mail, tz).english;
+        if (!/^No matching emails/i.test(s)) lines.push(s);
+      }
+      const tasks = (await briefRead(userId, "todoist", "list_tasks", {}, "morning-todo-" + clock.dayKey))
+        ?? (await briefRead(userId, "google_tasks", "list_tasks", {}, "morning-gtask-" + clock.dayKey));
+      if (tasks) lines.push(readSummary(taskTool, tasks, tz).english);
+      lines.push(...ringActivityLines(userId, clock.dayStart, clock.dayEnd));
+      if (!lines.filter(Boolean).length) {
+        lines.push("No connected apps yet — open Connections to link Calendar, Gmail or Todoist, or just speak to your ring.");
+      }
+      return {
+        title: "AI Daily Briefing",
+        body: briefClip(["Good morning — " + clock.label, ...lines.filter(Boolean)].join("\n")),
+        type: "daily_briefing",
+      };
+    }
+
+    const bodyLines: string[] = [];
+    const doneCount = Number((db.prepare("SELECT COUNT(*) AS c FROM slash_tasks WHERE user_id = ? AND status = 'completed' AND updated_at >= ? AND updated_at <= ?")
+      .get(userId, clock.dayStart, clock.dayEnd) as Row | undefined)?.c ?? 0);
+    if (doneCount > 0) bodyLines.push(`${doneCount} ring task${doneCount === 1 ? "" : "s"} completed today.`);
+    const tasks = (await briefRead(userId, "todoist", "list_tasks", {}, "evening-todo-" + clock.dayKey))
+      ?? (await briefRead(userId, "google_tasks", "list_tasks", {}, "evening-gtask-" + clock.dayKey));
+    if (tasks) bodyLines.push(readSummary(taskTool, tasks, tz).english);
+    bodyLines.push(...ringActivityLines(userId, clock.dayStart, clock.dayEnd).filter((l) => /waiting|failed/i.test(l)));
+    const tomorrowStart = clock.dayEnd;
+    const tomorrow = await briefRead(userId, "google_calendar", "list_events", {
+      timeMin: new Date(tomorrowStart).toISOString(), timeMax: new Date(tomorrowStart + 24 * 3600 * 1000).toISOString(),
+      maxResults: 10, timeZone: tz,
+    }, "evening-cal-" + clock.dayKey);
+    if (tomorrow) bodyLines.push("Tomorrow: " + readSummary(calTool, tomorrow, tz).english);
+    if (!bodyLines.filter(Boolean).length) bodyLines.push("Nothing recorded today. Rest well — your ring is ready when you are.");
+    return {
+      title: "Daily Summary",
+      body: briefClip(["Good evening — " + clock.label, ...bodyLines.filter(Boolean)].join("\n")),
+      type: "daily_summary",
+    };
+  }
+
+  function briefAlreadySent(userId: string, type: string, dayKey: string, tz: string): boolean {
+    try {
+      const rows = db.prepare("SELECT created_at FROM slash_notifications WHERE user_id = ? AND type = ? ORDER BY created_at DESC LIMIT 5").all(userId, type) as Row[];
+      return rows.some((r) => localClock(Number(r.created_at ?? 0), tz).dayKey === dayKey);
+    } catch { return false; }
+  }
+
+  async function briefingSweep(): Promise<void> {
+    if (BRIEFING_STATE.running) return;
+    BRIEFING_STATE.running = true;
+    try {
+      const rows = db.prepare("SELECT DISTINCT user_id FROM slash_tasks UNION SELECT user_id FROM slash_devices").all() as Row[];
+      const ids = new Set<string>(rows.map((r) => String(r.user_id)).filter(Boolean));
+      try { const dev = devUserId(); if (dev) ids.add(dev); } catch { /* ignore */ }
+      for (const userId of ids) {
+        const tz = userTimeZone(userId);
+        const clock = localClock(Date.now(), tz);
+        if (!clock.dayKey) continue;
+        const morningDue = clock.minutes >= 7 * 60 + 30 && clock.minutes < 12 * 60;
+        const eveningDue = clock.minutes >= 21 * 60;
+        if (morningDue && !briefAlreadySent(userId, "daily_briefing", clock.dayKey, tz)) {
+          const brief = await composeDaily(userId, tz, Date.now(), "morning");
+          notify(userId, "", { kind: "briefing", type: brief.type, title: brief.title, body: brief.body });
+        }
+        if (eveningDue && !briefAlreadySent(userId, "daily_summary", clock.dayKey, tz)) {
+          const sum = await composeDaily(userId, tz, Date.now(), "evening");
+          notify(userId, "", { kind: "briefing", type: sum.type, title: sum.title, body: sum.body });
+        }
+      }
+    } catch { /* briefings are best-effort */ } finally { BRIEFING_STATE.running = false; }
+  }
+
+  const briefingTimer = setInterval(() => { void briefingSweep(); }, 5 * 60_000);
+  briefingTimer.unref?.();
+  setTimeout(() => { void briefingSweep(); }, 20_000).unref?.();
 
   // ── Supabase sync loop: pull cloud updates written by the apps/other
   // devices, upsert them locally and fan them out over the relay. This is
