@@ -147,7 +147,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
   });
 
-  app.get("/health", async () => ({ ok: true, service: "ride-backend", at: now(), features: ["ring-read-digest", "ring-read-guard-2", "morning-briefings"] }));
+  app.get("/health", async () => ({ ok: true, service: "ride-backend", at: now(), features: ["ring-read-digest", "ring-read-guard-2", "morning-briefings", "calendar-review"], flags: { calendarReview: process.env.OS_FLAG_CALENDAR_REVIEW !== "0", mailReview: process.env.OS_FLAG_MAIL_REVIEW !== "0", calendarWrite: process.env.OS_FLAG_CALENDAR_WRITE !== "0", mailSend: process.env.OS_FLAG_MAIL_SEND !== "0" } }));
 
   // Root landing for humans opening the bare Render URL (was Fastify 404).
   app.get("/", async (req, reply) => {

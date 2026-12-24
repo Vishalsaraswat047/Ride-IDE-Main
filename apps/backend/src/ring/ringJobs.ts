@@ -114,8 +114,49 @@ function looksLikeQuestion(text?: string): boolean {
   return !/(confirmed:|has been sent|was sent|successfully|order placed|booked|scheduled)/i.test(s);
 }
 
-/** Only payment / purchase flows need explicit approval; routine writes (send,
- *  schedule, create, edit) run straight away as the user asked. */
+/** Feature flags (env). Defaults keep the pilot workflows enabled; set to "0" to disable. */
+const FLAGS = {
+  calendarReview: process.env.OS_FLAG_CALENDAR_REVIEW !== "0",
+  mailReview: process.env.OS_FLAG_MAIL_REVIEW !== "0",
+  calendarWrite: process.env.OS_FLAG_CALENDAR_WRITE !== "0",
+  mailSend: process.env.OS_FLAG_MAIL_SEND !== "0",
+};
+
+/** True when an action is disabled by a feature flag (rejected before dispatch). */
+function featureDisabled(tool: ToolCall): string {
+  const app = tool.appId.toLowerCase();
+  const act = tool.actionId.toLowerCase();
+  if (/google_calendar|calendar|calendly/.test(app) && !/^(get|list|search|read|fetch)/.test(act) && !FLAGS.calendarWrite) {
+    return "Calendar changes are disabled in this build.";
+  }
+  if (/gmail|outlook|microsoft_graph|whatsapp|slack|telegram|discord/.test(app)
+    && /send|post_message|reply|forward/.test(act) && !/^(get|list|search|read|fetch)/.test(act) && !FLAGS.mailSend) {
+    return "Sending messages is disabled in this build.";
+  }
+  return "";
+}
+
+/**
+ * Calendar changes and email/chat sends require an explicit one-time review
+ * in the app (approve once or decline). Read-only actions never do.
+ */
+export function requiresExplicitReview(tool: ToolCall): boolean {
+  const app = tool.appId.toLowerCase();
+  const act = tool.actionId.toLowerCase();
+  if (/google_calendar|calendar|calendly/.test(app)) {
+    if (/^(get|list|search|read|fetch)/.test(act)) return false;
+    return FLAGS.calendarReview;
+  }
+  if (/gmail|outlook|microsoft_graph|whatsapp|slack|telegram|discord/.test(app)) {
+    if (/^(get|list|search|read|fetch)/.test(act)) return false;
+    return /(^|_)(send|reply|post_message|forward)(_|$)|send_message|send_mail|send_email|post_message|create_draft/.test(act)
+      ? FLAGS.mailReview
+      : false;
+  }
+  return false;
+}
+
+/** Payment / purchase flows always need explicit approval. */
 function requiresPaymentApproval(tool: ToolCall): boolean {
   const app = tool.appId.toLowerCase();
   const act = tool.actionId.toLowerCase();
@@ -303,8 +344,9 @@ function sameLocalDay(a: number, b: number, tz: string): boolean {
  * "confirmed" (nothing was sent or changed) and never leave the user with
  * only an action label like "List events" — summarize the rows returned.
  */
-export function readSummary(tool: ToolCall, result: unknown, timeZone?: string): { english: string; hint: string } {
+export function readSummary(tool: ToolCall, result: unknown, timeZone?: string, question?: string): { english: string; hint: string } {
   const tz = validTimeZone(timeZone);
+  const asked = String(question ?? "");
   const app = tool.appId.toLowerCase();
   const act = tool.actionId.toLowerCase();
   const appTitle = appLabel(tool.appId);
@@ -328,6 +370,17 @@ export function readSummary(tool: ToolCall, result: unknown, timeZone?: string):
     }
     const nowMs = Date.now();
     const dated = events.filter((e) => e.startMs != null);
+    // "When is my first meeting today?" gets a direct answer with the time,
+    // title and source (Google Calendar).
+    if (/\b(first|next|earliest)\s+(meeting|event|appointment|call)\b|\bfirst\s+up\b/i.test(asked)) {
+      const first = events.find((e) => !e.allDay) ?? events[0]!;
+      const when = first.startMs != null
+        ? (first.allDay ? fmtEventDay(first.startMs, tz) + " (all day)" : fmtEventTime(first.startMs, tz))
+        : "";
+      const answer = `Your first ${/\b(event)\b/i.test(asked) && !/\bmeeting\b/i.test(asked) ? "event" : "meeting"} is ${when ? "at " + when + " " : ""}— ${first.title}` +
+        (first.location ? " · " + first.location : "") + `. (Source: Google Calendar${events.length > 1 ? ` · ${events.length} events in total` : ""})`;
+      return { english: answer, hint: "Direct answer with the time, title and source of the user's first meeting." };
+    }
     const allToday = dated.length === events.length && dated.length > 0 && dated.every((e) => sameLocalDay(e.startMs!, nowMs, tz));
     const shown = events.slice(0, 6).map((e) => {
       const when = e.startMs != null
@@ -426,9 +479,9 @@ export function readSummary(tool: ToolCall, result: unknown, timeZone?: string):
 }
 
 /** Human wording for a freshly completed tool call (before localization). */
-export function confirmationText(tool: ToolCall, result: unknown, timeZone?: string): { english: string; hint: string; link: string } {
+export function confirmationText(tool: ToolCall, result: unknown, timeZone?: string, question?: string): { english: string; hint: string; link: string } {
   if (isReadTool(tool)) {
-    const digest = readSummary(tool, result, timeZone);
+    const digest = readSummary(tool, result, timeZone, question);
     return { english: digest.english, hint: digest.hint, link: "" };
   }
   const link = meetLink(tool, result);
@@ -795,7 +848,7 @@ export function createRingJobs(events: Events) {
     p.result = completeResult;
     p.verified = true;
     const read = isReadTool(tool);
-    const { english, hint, link } = confirmationText(tool, receipt.result, p.locale?.timeZone);
+    const { english, hint, link } = confirmationText(tool, receipt.result, p.locale?.timeZone, p.englishRequest || p.originalRequest);
     let summary = await events.localize(job.userId, p.language, english, hint).catch(() => english);
     if (link && !summary.includes(link)) summary += " " + link;
     if (plan.length > 1) {
@@ -828,10 +881,13 @@ export function createRingJobs(events: Events) {
       p.plan = plan;
       const action = CATALOG_ACTIONS[tool.appId]?.actions.find(a => a.id === tool.actionId);
       if (!action) return fail(job, "This action isn’t available yet.", "UNSUPPORTED_ACTION");
-      const needsPaymentApproval = action.method !== "GET" && requiresPaymentApproval(tool);
-      if (needsPaymentApproval) {
+      const disabled = featureDisabled(tool);
+      if (disabled) return fail(job, disabled, "FEATURE_DISABLED");
+      const needsReview = action.method !== "GET" && (requiresPaymentApproval(tool) || requiresExplicitReview(tool));
+      if (needsReview) {
         const lead = plan.length > 1 ? `Step ${index + 1} of ${plan.length}: ` : "";
-        const english = lead + "Review " + actionLabel(tool).toLowerCase() + " in " + appLabel(tool.appId) + ". Nothing has run yet.";
+        const english = lead + "Review " + actionLabel(tool).toLowerCase() + " in " + appLabel(tool.appId) +
+          ". Nothing has run yet. Approve once to continue, or decline to cancel.";
         const body = await events.localize(job.userId, p.language, english,
           `${appLabel(tool.appId)} wants to run "${actionLabel(tool)}". Ask the user to approve or reject it in the app.`,
         ).catch(() => english);
@@ -873,7 +929,7 @@ export function createRingJobs(events: Events) {
       p.result = stepResult;
       p.stepResults = [...(p.stepResults ?? []), stepResult];
       p.verified = true;
-      const { english: stepEnglish } = confirmationText(tool, receipt.result, p.locale?.timeZone);
+      const { english: stepEnglish } = confirmationText(tool, receipt.result, p.locale?.timeZone, p.englishRequest || p.originalRequest);
       p.receipts = [...(p.receipts ?? []), { appId: tool.appId, actionId: tool.actionId, summary: stepEnglish }];
       p.stepIndex = index + 1;
       if (plan.length > 1) p.timeline.push({ status: `step ${p.stepIndex} done`, at: now() });
